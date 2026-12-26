@@ -17,7 +17,7 @@ spec:
     operations:
       - name: documents.create
         access: write
-        description: "Create a document (letter, offer, invoice draft or meeting notes) from a title and structured text, as a PDF and/or Word (.docx) file. Returns the document and its file references, never the file bytes. '## ' starts a heading, '- ' a bullet, a blank line a paragraph. An invoice draft is always marked DRAFT; no amounts or tax are calculated."
+        description: "Create a document (letter, offer, invoice draft or meeting notes) from a title and structured text as PDF and/or Word (.docx); returns file references, never bytes. Pass language (en, de, cs, es, ru, uk) matching the text; default en. Text: '## ' heading, '- ' bullet, blank line paragraph; a line [items] marks where the items table goes (otherwise after the intro paragraphs, before the first heading). Invoice drafts are always marked DRAFT; no totals or tax calculated."
         path: /app/operations/documents.create
         input:
           type: object
@@ -26,8 +26,9 @@ spec:
           properties:
             title: { type: string, minLength: 1, maxLength: 200, description: "The title, shown at the top and in the list." }
             kind: { type: string, enum: [letter, offer, invoice_draft, meeting_notes], description: "letter, offer, invoice_draft or meeting_notes. An invoice_draft is always marked DRAFT." }
+            language: { type: string, enum: [en, de, cs, es, ru, uk], description: "The language of the text and of every fixed word in the files: labels, table headings, the date and the DRAFT word. Pass the language of the text; default en." }
             format: { type: string, enum: [pdf, docx, both], description: "pdf (default), docx, or both." }
-            text: { type: string, minLength: 1, maxLength: 20000, description: "The body as plain text: '## ' starts a heading, '- ' a bullet, a blank line a paragraph. Treated as data, never HTML or a template." }
+            text: { type: string, minLength: 1, maxLength: 20000, description: "The body as plain text: '## ' starts a heading, '- ' a bullet, a blank line a paragraph, a line [items] places the items table (otherwise after the intro paragraphs, before the first heading). Treated as data, never HTML or a template." }
             recipient: { type: string, maxLength: 600, description: "Optional recipient name and address, one line each." }
             sender: { type: string, maxLength: 600, description: "Optional sender name and address, one line each." }
             reference: { type: string, maxLength: 120, description: "Optional one-line reference, for example Offer 2026-17." }
@@ -47,11 +48,12 @@ spec:
                   amount: { type: string, maxLength: 40 }
         output:
           type: object
-          required: [id, title, kind, is_draft, version, created_at, updated_at, formats, files]
+          required: [id, title, kind, language, is_draft, version, created_at, updated_at, formats, files]
           properties:
             id: { type: string }
             title: { type: string }
             kind: { type: string, enum: [letter, offer, invoice_draft, meeting_notes] }
+            language: { type: string, enum: [en, de, cs, es, ru, uk] }
             is_draft: { type: boolean }
             version: { type: integer }
             created_at: { type: string }
@@ -95,6 +97,7 @@ spec:
                   id: { type: string }
                   title: { type: string }
                   kind: { type: string }
+                  language: { type: string }
                   is_draft: { type: boolean }
                   version: { type: integer }
                   formats: { type: array, items: { type: string } }
@@ -114,11 +117,12 @@ spec:
             version: { type: integer, minimum: 1, maximum: 1000, description: "Optional older version to read; default the current one." }
         output:
           type: object
-          required: [id, title, kind, version, current_version, text, files]
+          required: [id, title, kind, language, version, current_version, text, files]
           properties:
             id: { type: string }
             title: { type: string }
             kind: { type: string }
+            language: { type: string }
             is_draft: { type: boolean }
             version: { type: integer }
             current_version: { type: integer }
@@ -134,7 +138,7 @@ spec:
             versions: { type: array, items: { type: object } }
       - name: documents.update
         access: write
-        description: "Change a document by id: give only the fields that change (title, kind, format, text, recipient, sender, reference, date, items). Saves a new version and keeps every older version; returns the new version and its file references."
+        description: "Change a document by id: give only the fields that change (title, kind, language, format, text, recipient, sender, reference, date, items). Pass language (en, de, cs, es, ru, uk) matching the text when it changes. A line [items] in the text marks where the items table goes. Saves a new version and keeps every older version; returns the new version and its file references."
         path: /app/operations/documents.update
         input:
           type: object
@@ -145,6 +149,7 @@ spec:
             expected_version: { type: integer, minimum: 1, maximum: 1000, description: "Optional: the version the change is based on; refused if the document moved on." }
             title: { type: string, minLength: 1, maxLength: 200 }
             kind: { type: string, enum: [letter, offer, invoice_draft, meeting_notes] }
+            language: { type: string, enum: [en, de, cs, es, ru, uk], description: "The language of the text and of every fixed word in the files; pass the language of the text." }
             format: { type: string, enum: [pdf, docx, both] }
             text: { type: string, minLength: 1, maxLength: 20000 }
             recipient: { type: string, maxLength: 600 }
@@ -165,11 +170,12 @@ spec:
                   amount: { type: string, maxLength: 40 }
         output:
           type: object
-          required: [id, title, kind, is_draft, version, created_at, updated_at, formats, files]
+          required: [id, title, kind, language, is_draft, version, created_at, updated_at, formats, files]
           properties:
             id: { type: string }
             title: { type: string }
             kind: { type: string }
+            language: { type: string }
             is_draft: { type: boolean }
             version: { type: integer }
             previous_version: { type: integer }

@@ -116,12 +116,14 @@ test('every operation works over HTTP: create, list, read, update, delete, with 
       const created = (await createdResponse.json()) as {
         id: string
         version: number
+        language: string
         is_draft: boolean
         formats: string[]
         files: Array<{ format: string; filename: string; ref: string; mime: string; size: number; sha256: string; version: number; download_path: string }>
       }
       assert.match(created.id, /^doc_[a-f0-9]{12}$/)
       assert.equal(created.version, 1)
+      assert.equal(created.language, 'en')
       assert.deepEqual(created.formats, ['pdf', 'docx'])
       assert.equal(created.files.length, 2)
       const pdfFile = created.files.find((file) => file.format === 'pdf')
@@ -176,15 +178,20 @@ test('every operation works over HTTP: create, list, read, update, delete, with 
       const stale = await op('documents.update', { id: created.id, title: 'Zu früh', expected_version: 9 })
       assert.equal(stale.status, 409)
       assert.equal(((await stale.json()) as { error: string }).error, 'conflict')
-      const updatedResponse = await op('documents.update', { id: created.id, text: 'Zweiter Text mit Grüßen', expected_version: 1 })
+      const updatedResponse = await op('documents.update', { id: created.id, text: 'Zweiter Text mit Grüßen', language: 'de', expected_version: 1 })
       assert.equal(updatedResponse.status, 200)
-      const updated = (await updatedResponse.json()) as { version: number; previous_version: number; files: Array<{ ref: string; download_path: string }> }
+      const updated = (await updatedResponse.json()) as { version: number; previous_version: number; language: string; files: Array<{ ref: string; download_path: string }> }
       assert.equal(updated.version, 2)
       assert.equal(updated.previous_version, 1)
+      assert.equal(updated.language, 'de')
       assert.ok(updated.files.every((file) => file.ref.startsWith(`document:${created.id}@2:`)))
-      const oldRead = (await (await op('documents.read', { id: created.id, version: 1 })).json()) as { text: string; version: number; current_version: number }
+      const oldRead = (await (await op('documents.read', { id: created.id, version: 1 })).json()) as { text: string; version: number; current_version: number; language: string }
       assert.equal(oldRead.version, 1)
       assert.equal(oldRead.current_version, 2)
+      assert.equal(oldRead.language, 'en')
+      const newRead = (await (await op('documents.read', { id: created.id })).json()) as { language: string; version: number }
+      assert.equal(newRead.version, 2)
+      assert.equal(newRead.language, 'de')
       assert.match(oldRead.text, /Beratung mit Grüßen/)
       assert.equal((await app.root.router.request(`/documents/${created.id}/files/pdf?version=1`)).status, 200)
       assert.equal((await app.root.router.request(`/documents/${created.id}/files/pdf?version=2`)).status, 200)
@@ -197,6 +204,9 @@ test('every operation works over HTTP: create, list, read, update, delete, with 
       const badKind = await op('documents.create', { title: 'T', kind: 'invoice', text: 'ok' })
       assert.equal(badKind.status, 400)
       assert.match(((await badKind.json()) as { message: string }).message, /kind must be one of/)
+      const badLanguage = await op('documents.create', { title: 'T', kind: 'letter', text: 'ok', language: 'fr' })
+      assert.equal(badLanguage.status, 400)
+      assert.match(((await badLanguage.json()) as { message: string }).message, /language must be one of en, de, cs, es, ru, uk/)
 
       // Delete needs confirm: true; without it nothing happens.
       const unconfirmed = await op('documents.delete', { id: created.id })

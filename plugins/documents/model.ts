@@ -16,27 +16,9 @@ export const MIME: Readonly<Record<DocumentFormat, string>> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 }
 
-/** The label at the top of each file and above the preview. */
-export const KIND_LABELS: Readonly<Record<DocumentKind, string>> = {
-  letter: 'LETTER',
-  offer: 'OFFER',
-  invoice_draft: 'INVOICE DRAFT',
-  meeting_notes: 'MEETING NOTES',
-}
-
-/** The short name in the page. */
-export const KIND_NAMES: Readonly<Record<DocumentKind, string>> = {
-  letter: 'Letter',
-  offer: 'Offer',
-  invoice_draft: 'Invoice draft',
-  meeting_notes: 'Meeting notes',
-}
-
-/** An invoice is always a draft; these words go on every invoice draft in both file types. */
-export const DRAFT_TITLE = 'DRAFT'
-export const DRAFT_NOTE = 'DRAFT - not a tax document. Review all amounts and tax before sending.'
-export const DRAFT_NOTE_FOR_ANSWER =
-  'This is a DRAFT invoice, marked DRAFT in the files. No amounts or tax were calculated or checked; review every number before sending.'
+/** The languages a document may be written in; every fixed word in its files follows it. */
+export const LANGUAGES = ['en', 'de', 'cs', 'es', 'ru', 'uk'] as const
+export type Language = (typeof LANGUAGES)[number]
 
 export const LIMITS = {
   title: 200,
@@ -62,6 +44,7 @@ export interface DocumentItem {
 export interface DocumentContent {
   title: string
   kind: DocumentKind
+  language: Language
   formats: DocumentFormat[]
   recipient: string
   sender: string
@@ -74,6 +57,7 @@ export interface DocumentContent {
 export interface ContentPatch {
   title?: string
   kind?: DocumentKind
+  language?: Language
   formats?: DocumentFormat[]
   recipient?: string
   sender?: string
@@ -86,6 +70,7 @@ export interface ContentPatch {
 export interface CreateInput {
   title: string
   kind: DocumentKind
+  language: Language
   formats: DocumentFormat[]
   recipient: string
   sender: string
@@ -145,6 +130,14 @@ export function parseKind(value: unknown): DocumentKind {
   if (typeof value !== 'string' || !(KINDS as readonly string[]).includes(value))
     throw new DocumentError('bad_input', `kind must be one of ${KINDS.join(', ')}.`)
   return value as DocumentKind
+}
+
+/** The language of the document's text and of every fixed word in its files; default English. */
+export function parseLanguage(value: unknown): Language {
+  if (value === undefined) return 'en'
+  if (typeof value !== 'string' || !(LANGUAGES as readonly string[]).includes(value))
+    throw new DocumentError('bad_input', `language must be one of ${LANGUAGES.join(', ')}.`)
+  return value as Language
 }
 
 export function parseFormat(value: unknown): DocumentFormat[] {
@@ -207,13 +200,14 @@ export function itemsInput(items: readonly DocumentItem[]): Array<Record<string,
 /** Validates a create request (the JSON the operations declare, and the page's new form) into a clean document. */
 export function validateCreate(input: unknown): CreateInput {
   if (!isRecord(input)) throw new DocumentError('bad_input', 'Send a JSON object.')
-  onlyKeys(input, ['title', 'kind', 'format', 'text', 'recipient', 'sender', 'reference', 'date', 'items'], 'the input')
+  onlyKeys(input, ['title', 'kind', 'language', 'format', 'text', 'recipient', 'sender', 'reference', 'date', 'items'], 'the input')
   if (input.title === undefined) throw new DocumentError('bad_input', 'title is required.')
   if (input.kind === undefined) throw new DocumentError('bad_input', 'kind is required.')
   if (input.text === undefined) throw new DocumentError('bad_input', 'text is required.')
   return {
     title: cleanLine(input.title, 'title', 1, LIMITS.title),
     kind: parseKind(input.kind),
+    language: parseLanguage(input.language),
     formats: parseFormat(input.format),
     text: cleanText(input.text),
     recipient: input.recipient === undefined || input.recipient === '' ? '' : cleanBlock(input.recipient, 'recipient', 0, LIMITS.party),
@@ -257,11 +251,12 @@ export function validateListInput(input: unknown): { query: string; limit: numbe
 
 export function validateUpdate(input: unknown): { id: string; patch: ContentPatch; expectedVersion?: number } {
   if (!isRecord(input)) throw new DocumentError('bad_input', 'Send a JSON object.')
-  onlyKeys(input, ['id', 'expected_version', 'title', 'kind', 'format', 'text', 'recipient', 'sender', 'reference', 'date', 'items'], 'the input')
+  onlyKeys(input, ['id', 'expected_version', 'title', 'kind', 'language', 'format', 'text', 'recipient', 'sender', 'reference', 'date', 'items'], 'the input')
   const id = parseId(input.id)
   const patch: ContentPatch = {}
   if (input.title !== undefined) patch.title = cleanLine(input.title, 'title', 1, LIMITS.title)
   if (input.kind !== undefined) patch.kind = parseKind(input.kind)
+  if (input.language !== undefined) patch.language = parseLanguage(input.language)
   if (input.format !== undefined) patch.formats = parseFormat(input.format)
   if (input.text !== undefined) patch.text = cleanText(input.text)
   if (input.recipient !== undefined) patch.recipient = input.recipient === '' ? '' : cleanBlock(input.recipient, 'recipient', 0, LIMITS.party)
@@ -270,7 +265,7 @@ export function validateUpdate(input: unknown): { id: string; patch: ContentPatc
   if (input.date !== undefined) patch.date = input.date === '' ? '' : parseDate(input.date)
   if (input.items !== undefined) patch.items = parseItems(input.items)
   if (Object.keys(patch).length === 0)
-    throw new DocumentError('bad_input', 'Give at least one field to change: title, kind, format, text, recipient, sender, reference, date or items.')
+    throw new DocumentError('bad_input', 'Give at least one field to change: title, kind, language, format, text, recipient, sender, reference, date or items.')
   let expectedVersion: number | undefined
   if (input.expected_version !== undefined) {
     if (typeof input.expected_version !== 'number' || !Number.isInteger(input.expected_version) || input.expected_version < 1 || input.expected_version > LIMITS.versions)
@@ -294,6 +289,7 @@ export function mergeContent(base: DocumentContent, patch: ContentPatch): Create
   return validateCreate({
     title: patch.title ?? base.title,
     kind: patch.kind ?? base.kind,
+    language: patch.language ?? base.language,
     format: formatOf(patch.formats ?? base.formats),
     text: patch.text ?? base.text,
     recipient: patch.recipient ?? base.recipient,
@@ -308,11 +304,12 @@ export type TextBlock =
   | { type: 'heading'; text: string }
   | { type: 'paragraph'; lines: string[] }
   | { type: 'bullets'; items: string[] }
+  | { type: 'items' }
 
 /**
- * Light structure for the text: a line starting with `## ` is a heading, `- ` starts a bullet, a blank line separates
- * paragraphs, other lines keep their line breaks. Markers are only recognised at the start of a line; everything else is
- * text as written.
+ * Light structure for the text: a line starting with `## ` is a heading, `- ` starts a bullet, a line `[items]` marks
+ * where the items table belongs, a blank line separates paragraphs, other lines keep their line breaks. Markers are only
+ * recognised at the start of a line; everything else is text as written.
  */
 export function parseText(text: string): TextBlock[] {
   const blocks: TextBlock[] = []
@@ -336,8 +333,14 @@ export function parseText(text: string): TextBlock[] {
   }
   for (const raw of text.split('\n')) {
     const line = raw.replace(/\s+$/, '')
-    if (line.trim() === '') {
+    const trimmed = line.trim()
+    if (trimmed === '') {
       flushAll()
+      continue
+    }
+    if (/^\[items\]$/i.test(trimmed)) {
+      flushAll()
+      blocks.push({ type: 'items' })
       continue
     }
     const heading = /^##\s+(.*)$/.exec(line) ?? /^##(\S.*)$/.exec(line)
@@ -360,6 +363,31 @@ export function parseText(text: string): TextBlock[] {
   }
   flushAll()
   return blocks
+}
+
+/**
+ * The blocks to draw with the items table in its place: where a line `[items]` stands when the text has one; otherwise
+ * directly after the intro paragraphs, before the first heading (after the first paragraph when there is no heading, or
+ * at the top when the text starts with a heading). Without items no table is drawn and any `[items]` line is dropped.
+ */
+export function layoutBlocks(text: string, hasItems: boolean): TextBlock[] {
+  const blocks = parseText(text)
+  if (!hasItems) return blocks.filter((block) => block.type !== 'items')
+  const marker = blocks.findIndex((block) => block.type === 'items')
+  if (marker !== -1) {
+    // One table only: the first marker holds it, any later marker line is dropped.
+    return blocks.filter((block, index) => block.type !== 'items' || index === marker)
+  }
+  const firstHeading = blocks.findIndex((block) => block.type === 'heading')
+  let at: number
+  if (firstHeading !== -1) {
+    at = firstHeading
+  } else {
+    let run = 0
+    while (run < blocks.length && blocks[run]?.type === 'paragraph') run += 1
+    at = run === blocks.length ? Math.min(1, blocks.length) : run
+  }
+  return [...blocks.slice(0, at), { type: 'items' }, ...blocks.slice(at)]
 }
 
 const CYRILLIC: Readonly<Record<string, string>> = {
@@ -389,33 +417,4 @@ export function filenameFor(title: string, id: string, format: DocumentFormat): 
   return `${slugify(title)}-${short}.${format}`
 }
 
-const ITEM_PLACEHOLDERS = ['quantity', 'unit_price', 'amount'] as const
-
-/** One item per line in the edit form: Description | Quantity | Unit price | Amount. */
-export function itemsToText(items: readonly DocumentItem[]): string {
-  return items
-    .map((item) => {
-      const parts = [item.description, item.quantity, item.unitPrice, item.amount]
-      while (parts.length > 1 && parts[parts.length - 1] === '') parts.pop()
-      return parts.join(' | ')
-    })
-    .join('\n')
-}
-
-// shortcut: "|" separates the four fields, so an item description that itself contains "|" needs the operation rather than the form; upgrade to a per-item form if people edit such items in the page.
-export function parseItemsText(text: string): Array<{ description: string; quantity: string; unit_price: string; amount: string }> {
-  const items: Array<{ description: string; quantity: string; unit_price: string; amount: string }> = []
-  for (const [index, raw] of text.split('\n').entries()) {
-    const line = raw.trim()
-    if (line === '') continue
-    const parts = line.split('|').map((part) => part.trim())
-    if (parts.length > 4)
-      throw new DocumentError('bad_input', `Item line ${String(index + 1)} has more than four parts; use Description | Quantity | Unit price | Amount.`)
-    const description = parts[0] ?? ''
-    if (description === '')
-      throw new DocumentError('bad_input', `Item line ${String(index + 1)} needs a description before the first |.`)
-    const rest = ITEM_PLACEHOLDERS.map((_, at) => parts[at + 1] ?? '')
-    items.push({ description, quantity: rest[0] ?? '', unit_price: rest[1] ?? '', amount: rest[2] ?? '' })
-  }
-  return items
-}
+// Items are edited as one row of four fields per item in the page (ui.ts), and sent to create/update as the items array.

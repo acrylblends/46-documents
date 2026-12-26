@@ -2,9 +2,10 @@
 
 A Blend that makes real files on request, so another box, the box's agent or a voice agent can say "write an offer for
 Mr. Novak and give me the PDF". It turns a title and structured text into a **PDF** and/or **Word (.docx)** letter, offer,
-invoice draft or meeting notes, keeps every change as a new version, and answers with a **file reference, never the file's
-bytes**. A person gets a small page to list, search, preview, edit, download and delete documents, at desktop and phone
-width.
+invoice draft or meeting notes in English, German, Czech, Spanish, Russian or Ukrainian (every fixed word and the date in
+the file follow the document's language), keeps every change as a new version, and answers with a **file reference, never
+the file's bytes**. A person gets a small page to list, search, preview, edit, download and delete documents, at desktop
+and phone width.
 
 Built on the blank ACRYL template (Cordis plugins, Node 22.19+, no build step) and the WebBoxes kit
 `@acryldev/webboxes-kit` 0.2.1. No PDF, Word, ZIP or font library was added: the PDF writer, the DOCX writer and the
@@ -19,19 +20,31 @@ answer is a document and its file references.
 
 | Operation | Access | Input | Answer |
 | --- | --- | --- | --- |
-| `documents.create` | write | `title`, `kind` (`letter`, `offer`, `invoice_draft`, `meeting_notes`), `format` (`pdf` default, `docx`, `both`), `text`; optional `recipient`, `sender`, `reference`, `date` (YYYY-MM-DD), `items` (`description`, `quantity`, `unit_price`, `amount`) | `id`, `version`, `is_draft`, `formats`, `files[]` (`format`, `filename`, `ref`, `mime`, `size`, `sha256`, `version`, `download_path`), `note` for invoice drafts |
-| `documents.list` | read | optional `query`, `limit` (1..100, default 50) | `total`, `documents[]` (id, title, kind, is_draft, version, formats, created_at, updated_at) |
-| `documents.read` | read | `id`, optional `version` | title, kind, parties, reference, date, text, items, files of that version, versions list |
-| `documents.update` | write | `id`, optional `expected_version` and any fields to change | the new `version`, `previous_version`, files; older versions and their files stay |
+| `documents.create` | write | `title`, `kind` (`letter`, `offer`, `invoice_draft`, `meeting_notes`), `text`; optional `language` (`en` default, `de`, `cs`, `es`, `ru`, `uk`), `format` (`pdf` default, `docx`, `both`), `recipient`, `sender`, `reference`, `date` (YYYY-MM-DD), `items` (`description`, `quantity`, `unit_price`, `amount`) | `id`, `version`, `language`, `is_draft`, `formats`, `files[]` (`format`, `filename`, `ref`, `mime`, `size`, `sha256`, `version`, `download_path`), `note` for invoice drafts (in the document's language) |
+| `documents.list` | read | optional `query`, `limit` (1..100, default 50) | `total`, `documents[]` (id, title, kind, language, is_draft, version, formats, created_at, updated_at) |
+| `documents.read` | read | `id`, optional `version` | title, kind, language, parties, reference, date, text, items, files of that version, versions list |
+| `documents.update` | write | `id`, optional `expected_version` and any fields to change (including `language`) | the new `version`, `previous_version`, language, files; older versions and their files stay |
 | `documents.delete` | write | `id`, `confirm` | `{ deleted: true, id, title, versions }`; **needs `confirm: true`** after a person confirmed, otherwise nothing is deleted |
 
-**Text structure:** plain text, always treated as data. A line starting with `## ` is a heading, `- ` starts a bullet, a
-blank line starts a paragraph; other lines keep their line breaks. Markers are only recognized at the start of a line.
+**Language:** the optional `language` (en, de, cs, es, ru, uk; default en) is stored with every version and may change on
+update. It drives every fixed word in the PDF and DOCX and in the page's preview (the kind at the top, `Reference` /
+`Date`, the items table headings, `Page N of M`, the DRAFT word and note) and the written date (`26 December 2026` in
+English, `26.12.2026` in German, `26. 12. 2026` in Czech, `26/12/2026` in Spanish, `26.12.2026` in Russian and
+Ukrainian). The operation descriptions tell a voice agent to pass the language of the text. The text itself is never
+translated.
 
-**Invoice drafts:** `kind: "invoice_draft"` is always marked `DRAFT`: a red DRAFT badge at the top of the PDF (and in
-the running header of later pages), a large red DRAFT line at the top of the DOCX, `INVOICE DRAFT` as the kind, and the
-note `DRAFT - not a tax document. Review all amounts and tax before sending.` in the footer of every PDF page and the end
-of the DOCX. No amounts, sums or tax are ever calculated or invented: the item strings are printed exactly as given.
+**Text structure:** plain text, always treated as data. A line starting with `## ` is a heading, `- ` starts a bullet, a
+line `[items]` marks where the items table belongs, a blank line starts a paragraph; other lines keep their line breaks.
+Markers are only recognized at the start of a line. Without `[items]` the table goes directly after the intro
+paragraphs, before the first heading (at the top when the text starts with a heading; after the first paragraph when
+there is no heading). A `[items]` line is never printed; with no items the table is left out.
+
+**Invoice drafts:** `kind: "invoice_draft"` is always marked with the DRAFT word of its language (`DRAFT`, `ENTWURF`,
+`NÁVRH`, `BORRADOR`, `ЧЕРНОВИК`, `ЧЕРНЕТКА`): a red badge at the top of the PDF (and in the running header of later pages),
+a large red line at the top of the DOCX, the kind label (`INVOICE DRAFT`, `RECHNUNGSENTWURF`, `NÁVRH FAKTURY`, ...) and
+the language's draft note (`DRAFT - not a tax document. Review all amounts and tax before sending.` and its
+translations) in the footer of every PDF page and the end of the DOCX. No amounts, sums or tax are ever calculated or
+invented: the item strings are printed exactly as given.
 
 **File references:** in a WebBoxes box (`WEBBOXES_FILES_URL`, `WEBBOXES_BOX_TOKEN`, `WEBBOX_ID` set) each file is put in
 the project's shared files before the document is saved, through the platform's three steps (upload ticket, PUT to the
@@ -43,10 +56,14 @@ Documents box. A file already put in the project's shared files stays there when
 
 - `/` list with search (title, text, parties, reference, items; case and accents ignored), kind and format pills, draft
   marked in red, updated time; works on a phone (390 px) in light and dark mode.
-- `/documents/<id>` preview that reads like the file (headings, bullets, items table, DRAFT stamp and note), buttons for
-  Edit, Download PDF / DOCX, Delete, and the list of versions (older versions can be viewed and downloaded).
-- `/new` and `/documents/<id>/edit`: title, kind, format, reference, date, recipient, sender, text and items (one per
-  line, `Description | Quantity | Unit price | Amount`). Saving an edit makes a new version and keeps the old one.
+- `/documents/<id>` preview that reads like the file (headings, bullets, items table where `[items]` stands or in its
+  fallback place, and the labels, date, DRAFT word and note of the document's language), buttons for Edit, Download
+  PDF / DOCX, Delete, and the list of versions (older versions keep their own language and content and can be viewed
+  and downloaded).
+- `/new` and `/documents/<id>/edit`: title, kind, language, format, reference, date, recipient, sender, text and items.
+  Each item is one row of four separate fields (description, qty, unit price, amount) with **Remove item** on each row
+  and **Add item** below (a small inline script adds and removes rows; without JavaScript the existing rows still edit
+  and save). Rows sent empty are skipped. Saving an edit makes a new version and keeps the old one.
 - `/documents/<id>/delete` confirmation page; `/documents/<id>/files/<format>?version=N` download.
 
 Writes on the page ask the platform `kit.permissions.may(request, 'box.edit')`; outside a box the one local user may do
@@ -55,8 +72,9 @@ everything. Form posts are CSRF-checked against the request's origin.
 ## Quality and safety
 
 - **Input limits:** title 200, text 20,000 characters and 1,000 lines, recipient/sender 600, reference 120, date as a
-  real `YYYY-MM-DD`, items 50 (description 300, other cells 40), list query 100, HTTP body 64,000 bytes. Broken or huge
-  input is refused in plain sentences before anything is saved (`{ "error": code, "message": sentence }`, 4xx).
+  real `YYYY-MM-DD`, language one of the six, items 50 (description 300, other cells 40), list query 100, HTTP body
+  64,000 bytes. Broken or huge input is refused in plain sentences before anything is saved
+  (`{ "error": code, "message": sentence }`, 4xx).
 - **Escaping:** text from another box is data. HTML pages escape every value (title, text, parties, items, search query,
   form values); DOCX XML escapes `& < > " '`; PDF draws text as glyphs of the embedded font and never interprets markup.
 - **Safe file names:** `<title slug>-<6 hex of id>.<ext>` with `[a-z0-9-]` only (German umlauts and ß transliterate to
@@ -74,10 +92,15 @@ everything. Form posts are CSRF-checked against the request's origin.
 
 ```sh
 npm install
-npm test            # 54 tests: model, PDF, DOCX, service, shared files, operations, page, two boxes, rule broker
+npm test            # 65 tests: model, i18n, PDF, DOCX, service, shared files, operations, page, two boxes, rule broker
 npm run check       # tsc --noEmit
 npm start           # prints its URL; data in ACRYLBLENDS_HOME (or ~/.acryl/apps/<id>/data)
 ```
+
+For a live check in a WebBoxes box (or against a local server) there is `scripts/live-check.mjs`: it makes one German
+offer, lists, reads, updates, tried to delete without confirmation and deletes with confirmation, checking each answer;
+`docs/live-check.md` has the exact calls, the expected answers, and what a box needs so that the files land in the
+project's shared files (`WEBBOXES_FILES_URL`, `WEBBOXES_BOX_TOKEN`, `WEBBOX_ID`).
 
 For a local run without touching the real home:
 
@@ -89,15 +112,19 @@ curl -X POST http://127.0.0.1:4321/operations/documents.create \
   -d '{"title":"Angebot für Herrn Novák","kind":"offer","format":"pdf","text":"Sehr geehrter Herr Novák,\n\n## Leistungen\n- Beratung"}'
 ```
 
-Tests cover each operation; broken and huge input; Czech, German and Russian letters; the page (search, create, edit
-keeping versions, download, delete confirmation, permissions, CSRF, HTML escaping); the shared-files HTTP client against
-a local stand-in; a second box calling through the kit's local provider; and a second box calling through a **rule** in
-a local stand-in broker that checks the rule, signs the forward call and reports the box's refusal or answer.
+Tests cover each operation; broken and huge input; Czech, German and Russian letters (and Spanish and Ukrainian labels);
+the labels, DRAFT words and date formats of all six languages in both file types; the items table at `[items]` and in its
+fallback place; the page (search, create, edit keeping versions, per-column item fields, language change, download,
+delete confirmation, permissions, CSRF, HTML escaping); the shared-files HTTP client against a local stand-in; a second
+box calling through the kit's local provider; and a second box calling through a **rule** in a local stand-in broker
+that checks the rule, signs the forward call and reports the box's refusal or answer. The item editor's Add item and
+Remove item buttons were clicked in headless Chrome on the live page.
 
 ## Evidence pictures (`docs/images/`)
 
-Made through the running app on a throwaway home, opened with poppler (PDF), LibreOffice (DOCX), macOS `textutil`
-(DOCX text) and headless Chrome (pages); text output was checked for the right accented characters.
+Made through the running app on a throwaway home, in German, Czech and Russian (and German meeting notes, plus a
+four-page German draft), opened with poppler (PDF), LibreOffice (DOCX), macOS `textutil` (DOCX text) and headless Chrome
+(pages); the extracted text was checked for the right accented characters and the right labels for each language.
 
 | PDF | Word (.docx) |
 | --- | --- |
@@ -124,7 +151,9 @@ Multi-page PDF (page 2, running header) and the page:
 ## Layout
 
 - `blend.yaml`: metadata, `spec.offers.operations` (schemas and descriptions), rows including `documents`.
-- `plugins/documents/`: `model.ts` (validation, text structure, slugs), `pdf.ts` + `font.ts` + `fonts/`, `docx.ts`,
-  `shared-files.ts`, `service.ts`, `operations.ts`, `ui.ts`, `kit.ts`, `index.ts`.
+- `plugins/documents/`: `model.ts` (validation, text structure, slugs), `i18n.ts` (the six languages' labels and dates),
+  `pdf.ts` + `font.ts` + `fonts/`, `docx.ts`, `shared-files.ts`, `service.ts`, `operations.ts`, `ui.ts`, `kit.ts`,
+  `index.ts`.
 - `src/routes.ts`: health route only; every page and operation belongs to the plugin.
+- `scripts/live-check.mjs` and `docs/live-check.md`: the live check and its exact calls and expectations.
 - `test/`: the tests described above. `docs/framework/`: the framework docs copied by the template.

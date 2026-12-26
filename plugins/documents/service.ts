@@ -9,12 +9,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path'
 import { generateDocx } from './docx.ts'
 import { DocumentError } from './errors.ts'
+import { labelsOf } from './i18n.ts'
 import {
-  DRAFT_NOTE_FOR_ANSWER,
   filenameFor,
   formatOf,
-  KIND_LABELS,
-  KIND_NAMES,
   mergeContent,
   MIME,
   validateCreate,
@@ -26,6 +24,7 @@ import {
   type DocumentFormat,
   type DocumentItem,
   type DocumentKind,
+  type Language,
 } from './model.ts'
 import { assertPdfCovers, generatePdf } from './pdf.ts'
 import type { SharedFilesClient } from './shared-files.ts'
@@ -75,6 +74,7 @@ export interface DocumentWriteView {
   id: string
   title: string
   kind: DocumentKind
+  language: Language
   is_draft: boolean
   version: number
   previous_version?: number
@@ -89,6 +89,7 @@ export interface DocumentSummaryView {
   id: string
   title: string
   kind: DocumentKind
+  language: Language
   is_draft: boolean
   version: number
   formats: DocumentFormat[]
@@ -283,6 +284,7 @@ export class DocumentService {
       id: record.id,
       title: content.title,
       kind: content.kind,
+      language: content.language,
       is_draft: content.kind === 'invoice_draft',
       version: version.version,
       ...(previousVersion === undefined ? {} : { previous_version: previousVersion }),
@@ -290,7 +292,7 @@ export class DocumentService {
       updated_at: record.updatedAt,
       formats: [...content.formats],
       files: this.fileViews(record, version, prefix),
-      ...(content.kind === 'invoice_draft' ? { note: DRAFT_NOTE_FOR_ANSWER } : {}),
+      ...(content.kind === 'invoice_draft' ? { note: labelsOf(content.language).answerNote } : {}),
     }
   }
 
@@ -300,6 +302,7 @@ export class DocumentService {
       id: record.id,
       title: version.content.title,
       kind: version.content.kind,
+      language: version.content.language,
       is_draft: version.content.kind === 'invoice_draft',
       version: version.version,
       formats: [...version.content.formats],
@@ -322,12 +325,17 @@ export class DocumentService {
     if (words.length === 0) return records
     return records.filter((record) => {
       const content = this.currentVersion(record).content
+      const labels = labelsOf(content.language)
+      const english = labelsOf('en')
       const haystack = fold([
         record.id,
         content.title,
         content.kind,
-        KIND_NAMES[content.kind],
-        KIND_LABELS[content.kind],
+        content.language,
+        labels.kindName[content.kind],
+        labels.kind[content.kind],
+        english.kindName[content.kind],
+        english.kind[content.kind],
         content.text,
         content.recipient,
         content.sender,
@@ -389,6 +397,7 @@ export class DocumentService {
       id: record.id,
       title: content.title,
       kind: content.kind,
+      language: content.language,
       is_draft: content.kind === 'invoice_draft',
       version: found.version,
       formats: [...content.formats],

@@ -115,6 +115,7 @@ export function sampleInput(overrides: Partial<CreateInput> = {}): CreateInput {
   return {
     title: 'Angebot für Herrn Novák',
     kind: 'offer',
+    language: 'de',
     formats: ['pdf'],
     recipient: 'Herrn Jan Novák\nDlouhá 12\n110 00 Praha 1',
     sender: 'Muster GmbH\nStraße 17\n10117 Berlin',
@@ -146,6 +147,7 @@ export function operationInput(input: CreateInput): Record<string, unknown> {
   return {
     title: input.title,
     kind: input.kind,
+    language: input.language,
     format,
     text: input.text,
     recipient: input.recipient,

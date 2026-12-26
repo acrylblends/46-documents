@@ -3,13 +3,15 @@ import { inflateSync } from 'node:zlib'
 import { test } from 'node:test'
 import { DocumentError } from '../plugins/documents/errors.ts'
 import { loadPdfFont } from '../plugins/documents/font.ts'
-import { DRAFT_NOTE, type DocumentContent } from '../plugins/documents/model.ts'
+import { labelsOf } from '../plugins/documents/i18n.ts'
+import type { DocumentContent } from '../plugins/documents/model.ts'
 import { generatePdf, pdfPageTexts } from '../plugins/documents/pdf.ts'
 import { ACCENTS, sampleInput } from './support.ts'
 
 const content = (overrides: Partial<DocumentContent> = {}): DocumentContent => ({
   title: 'Angebot für Herrn Novák',
   kind: 'offer',
+  language: 'en',
   formats: ['pdf'],
   recipient: 'Herrn Jan Novák\nDlouhá 12',
   sender: 'Muster GmbH\nStraße 17',
@@ -85,7 +87,7 @@ test('the drawn text keeps the title, headings, bullets and footer in order on t
   assert.match(texts, /OFFER/)
   assert.match(texts, /Angebot für Herrn Novák/)
   assert.match(texts, /Reference: ANG-2026-042/)
-  assert.match(texts, /Date: 2026-12-26/)
+  assert.match(texts, /Date: 26 December 2026/)
   assert.match(texts, /Leistungen/)
   assert.match(texts, /•\nBeratung/)
   assert.match(texts, /Description\nQty\nUnit price\nAmount/)
@@ -112,7 +114,7 @@ test('an invoice draft is marked DRAFT at the top and in every page footer, and 
     const joined = page.join('\n')
     assert.match(joined, /INVOICE DRAFT/)
     assert.match(joined, /DRAFT/)
-    assert.ok(page.includes(DRAFT_NOTE), 'the draft note is in the footer')
+    assert.ok(page.includes(labelsOf('en').draftNote), 'the draft note is in the footer')
     assert.ok(page.includes(`Page ${String(index + 1)} of ${String(pages.length)}`))
   }
   const all = pages.flat().join('\n')
@@ -152,6 +154,7 @@ test('sampleInput document renders cleanly (regression of the full offer layout)
   const c2: DocumentContent = {
     title: input.title,
     kind: input.kind,
+    language: input.language,
     formats: input.formats,
     recipient: input.recipient,
     sender: input.sender,
@@ -165,4 +168,79 @@ test('sampleInput document renders cleanly (regression of the full offer layout)
   const pages = pdfPageTexts(c2)
   assert.equal(pages.length, 1)
   assert.ok((pages[0] ?? []).includes('Sehr geehrter Herr Novák,'))
+})
+
+test('all fixed words and the date follow the document language in the PDF', () => {
+  const item = { description: 'Leistung', quantity: '1', unitPrice: '10,00 €', amount: '10,00 €' }
+
+  // German offer: German labels, German date, German table headings and page line.
+  const de = pdfPageTexts(content({ kind: 'offer', language: 'de', reference: 'ANG-2026-042', date: '2026-12-26', items: [item] })).flat()
+  const deJoined = de.join('\n')
+  for (const expected of ['ANGEBOT', 'Referenz: ANG-2026-042', 'Datum: 26.12.2026', 'Beschreibung', 'Menge', 'Einzelpreis', 'Betrag', 'Seite 1 von 1']) {
+    assert.ok(deJoined.includes(expected), `German PDF has ${expected}`)
+  }
+  for (const english of ['OFFER', 'Reference:', 'Date:', 'Description', 'Unit price', 'Page 1 of 1']) {
+    assert.ok(!deJoined.includes(english), `German PDF has no ${english}`)
+  }
+
+  // Czech letter: Czech labels and the Czech date with spaces.
+  const cs = pdfPageTexts(content({ kind: 'letter', language: 'cs', reference: 'DOP-2026-11', date: '2026-12-26', items: [] })).flat().join('\n')
+  for (const expected of ['DOPIS', 'Označení: DOP-2026-11', 'Datum: 26. 12. 2026', 'Strana 1 z 1']) {
+    assert.ok(cs.includes(expected), `Czech PDF has ${expected}`)
+  }
+  assert.ok(!cs.includes('LETTER') && !cs.includes('Reference:') && !cs.includes('Page 1 of 1'))
+
+  // Russian invoice draft: the Russian DRAFT word in the badge, kind and note, Russian date, headings and page line.
+  const ru = pdfPageTexts(content({ kind: 'invoice_draft', language: 'ru', reference: 'RE-2026-7', date: '2026-12-26', items: [item] })).flat()
+  const ruJoined = ru.join('\n')
+  for (const expected of ['ЧЕРНОВИК СЧЁТА', 'ЧЕРНОВИК', 'Номер: RE-2026-7', 'Дата: 26.12.2026', 'Описание', 'Кол-во', 'Цена за ед.', 'Сумма', 'Страница 1 из 1', labelsOf('ru').draftNote]) {
+    assert.ok(ruJoined.includes(expected), `Russian PDF has ${expected}`)
+  }
+  assert.ok(!ruJoined.includes('DRAFT') && !ruJoined.includes('INVOICE DRAFT') && !ruJoined.includes('Page 1 of 1'))
+
+  // Spanish and Ukrainian carry their own labels and DRAFT words too.
+  const es = pdfPageTexts(content({ kind: 'invoice_draft', language: 'es', date: '2026-12-26', items: [item] })).flat().join('\n')
+  for (const expected of ['BORRADOR DE FACTURA', 'BORRADOR', 'Referencia: ANG-2026-042', 'Fecha: 26/12/2026', 'Descripción', 'Cant.', 'Precio unit.', 'Importe', 'Página 1 de 1', labelsOf('es').draftNote]) {
+    assert.ok(es.includes(expected), `Spanish PDF has ${expected}`)
+  }
+  const uk = pdfPageTexts(content({ kind: 'invoice_draft', language: 'uk', date: '2026-12-26', items: [item] })).flat().join('\n')
+  for (const expected of ['ЧЕРНЕТКА РАХУНКУ', 'ЧЕРНЕТКА', 'Номер: ANG-2026-042', 'Дата: 26.12.2026', 'Опис', 'К-сть', 'Ціна за од.', 'Сума', 'Сторінка 1 з 1', labelsOf('uk').draftNote]) {
+    assert.ok(uk.includes(expected), `Ukrainian PDF has ${expected}`)
+  }
+
+  // Every language produces a real PDF (and the font covers its labels).
+  for (const language of ['en', 'de', 'cs', 'es', 'ru', 'uk'] as const) {
+    const bytes = generatePdf(content({ language, kind: 'invoice_draft', date: '2026-01-05' }))
+    assert.equal(bytes.subarray(0, 8).toString('latin1'), '%PDF-1.4')
+  }
+})
+
+test('the items table goes where [items] stands, else before the first heading, and the marker is never printed', () => {
+  const items = [{ description: 'Beratung', quantity: '1', unitPrice: '10,00 €', amount: '10,00 €' }]
+
+  // Marker after the bullets: intro, heading, bullets, table, closing.
+  const marked = pdfPageTexts(content({ text: 'Einleitung\n\n## Leistungen\n- Punkt eins\n\n[items]\n\nSchluss', items })).flat()
+  assert.ok(!marked.includes('[items]'))
+  assert.ok(marked.indexOf('Einleitung') < marked.indexOf('Leistungen'))
+  assert.ok(marked.indexOf('Punkt eins') < marked.indexOf('Description'))
+  assert.ok(marked.indexOf('Description') < marked.indexOf('Schluss'))
+
+  // Without a marker: directly after the intro paragraphs, before the first heading.
+  const fallback = pdfPageTexts(content({ text: 'Anrede\n\nEinleitung\n\n## Leistungen\n- Punkt eins\n\nSchluss', items })).flat()
+  assert.ok(fallback.indexOf('Einleitung') < fallback.indexOf('Description'))
+  assert.ok(fallback.indexOf('Description') < fallback.indexOf('Leistungen'))
+
+  // Text starting with a heading: the table at the top, before it.
+  const top = pdfPageTexts(content({ text: '## Positionen\n\nText', items })).flat()
+  assert.ok(top.indexOf('Description') < top.indexOf('Positionen'))
+
+  // No heading at all: after the first paragraph (a closing greeting is not guessable).
+  const noHeading = pdfPageTexts(content({ text: 'Anrede\n\nEinleitung\n\nSchluss', items })).flat()
+  assert.ok(noHeading.indexOf('Anrede') < noHeading.indexOf('Description'))
+  assert.ok(noHeading.indexOf('Description') < noHeading.indexOf('Einleitung'))
+
+  // A [items] line with no items is dropped and no table is drawn.
+  const none = pdfPageTexts(content({ text: 'Text\n\n[items]', items: [] })).flat().join('\n')
+  assert.ok(!none.includes('[items]'))
+  assert.ok(!none.includes('Description'))
 })

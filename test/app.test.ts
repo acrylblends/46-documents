@@ -68,10 +68,24 @@ test('the documents row can be switched off in blend.yaml: its routes leave, hea
   const { readManifest } = await import('../src/app.ts')
   const manifest = readManifest()
   assert.ok(manifest.plugins.some((row) => row.use === 'documents'))
-  const offers = (manifest as unknown as { spec?: { offers?: { operations?: Array<{ name: string }> } } }).spec?.offers
+  type Operation = { name: string; description?: string; input?: { properties?: Record<string, { enum?: string[] }> } }
+  const offers = (manifest as unknown as { spec?: { offers?: { operations?: Operation[] } } }).spec?.offers
   assert.ok(Array.isArray(offers?.operations))
   assert.deepEqual(
     offers.operations.map((operation) => operation.name),
     ['documents.create', 'documents.list', 'documents.read', 'documents.update', 'documents.delete'],
   )
+  // The operation descriptions tell a model to pass the text's language and where [items] places the table; the language enum is typed.
+  const byName = new Map(offers.operations.map((operation) => [operation.name, operation]))
+  const languages = ['en', 'de', 'cs', 'es', 'ru', 'uk']
+  for (const name of ['documents.create', 'documents.update']) {
+    const operation = byName.get(name)
+    assert.ok(operation !== undefined, name)
+    assert.match(operation.description ?? '', /language \(en, de, cs, es, ru, uk\)/)
+    assert.match(operation.description ?? '', /\[items\]/)
+    assert.deepEqual(operation.input?.properties?.language?.enum, languages)
+  }
+  assert.match(byName.get('documents.create')?.description ?? '', /Pass language .* matching the text/)
+  assert.ok((byName.get('documents.create')?.description ?? '').length <= 500)
+  assert.ok((byName.get('documents.update')?.description ?? '').length <= 500)
 })

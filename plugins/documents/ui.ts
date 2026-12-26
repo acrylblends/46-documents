@@ -9,17 +9,8 @@ import { Acryl, type Context as RouteContext } from '@acryldev/blends'
 import { csrf } from '@acryldev/blends/csrf'
 import { trimTrailingSlash } from '@acryldev/blends/trailing-slash'
 import { DocumentError } from './errors.ts'
-import {
-  DRAFT_NOTE,
-  DRAFT_TITLE,
-  formatOf,
-  itemsToText,
-  KIND_LABELS,
-  KIND_NAMES,
-  parseItemsText,
-  parseText,
-  type DocumentKind,
-} from './model.ts'
+import { formatDocumentDate, labelsOf, type DocumentLabels } from './i18n.ts'
+import { formatOf, KINDS, LANGUAGES, layoutBlocks, type DocumentKind } from './model.ts'
 import type {
   DocumentDetailView,
   DocumentRecord,
@@ -151,6 +142,16 @@ input,select,textarea,button{font:inherit}
 .form textarea{resize:vertical;line-height:1.5}
 .form .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 .form .actions{justify-content:flex-start;margin-top:2px}
+.items-editor{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0;display:flex;flex-direction:column;gap:8px;min-width:0}
+.items-editor legend{font-weight:600;font-size:.9rem;padding:0 4px}
+.items-editor .hint{margin:0;color:var(--muted);font-size:.83rem;line-height:1.45}
+.item-row{display:flex;flex-direction:column;gap:6px;padding:10px 0 2px;border-top:1px solid var(--line)}
+.item-row:first-child{border-top:0;padding-top:0}
+.form .item-row label{font-weight:500;font-size:.8rem;color:var(--muted);gap:3px}
+.form .item-row input{padding:7px 9px;font-size:.95rem}
+.item-nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.item-row .remove-item{align-self:flex-start}
+#add-item{align-self:flex-start}
 .error{background:var(--danger-bg);color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 35%,transparent);border-radius:10px;padding:10px 12px;font-size:.92rem;max-width:760px;margin:0 auto 12px;font-weight:600}
 .confirm{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:22px;max-width:560px;margin:20px auto;box-shadow:var(--shadow)}
 .confirm h1{margin-top:0;font-size:1.3rem;overflow-wrap:anywhere}
@@ -179,7 +180,7 @@ ${body}
 
 function pillsOf(summary: { kind: DocumentKind; is_draft: boolean; formats: readonly string[]; version: number }, withVersion = true): string {
   const parts: string[] = []
-  parts.push(`<span class="pill${summary.is_draft ? ' draft' : ''}">${esc(KIND_NAMES[summary.kind])}</span>`)
+  parts.push(`<span class="pill${summary.is_draft ? ' draft' : ''}">${esc(labelsOf('en').kindName[summary.kind])}</span>`)
   for (const format of summary.formats) parts.push(`<span class="pill">${format === 'pdf' ? 'PDF' : 'DOCX'}</span>`)
   if (withVersion) parts.push(`<span class="pill">v${String(summary.version)}</span>`)
   return `<span class="pills">${parts.join('')}</span>`
@@ -211,35 +212,39 @@ ${list}
   return shell('Documents', prefix, body)
 }
 
+function itemsPreview(detail: DocumentDetailView, labels: DocumentLabels): string {
+  if (detail.items.length === 0) return ''
+  return `<div class="table-wrap"><table><thead><tr><th>${esc(labels.table.description)}</th><th class="num">${esc(labels.table.quantity)}</th><th class="num">${esc(labels.table.unitPrice)}</th><th class="num">${esc(labels.table.amount)}</th></tr></thead><tbody>${detail.items
+    .map(
+      (item) => `<tr><td>${esc(item.description)}</td><td class="num">${esc(item.quantity)}</td><td class="num">${esc(item.unit_price)}</td><td class="num">${esc(item.amount)}</td></tr>`,
+    )
+    .join('')}</tbody></table></div>`
+}
+
 function previewHtml(detail: DocumentDetailView): string {
+  const labels = labelsOf(detail.language)
   const draft = detail.is_draft
-  const blocks = parseText(detail.text)
+  const printedDate = formatDocumentDate(detail.date, detail.language)
+  const blocks = layoutBlocks(detail.text, detail.items.length > 0)
     .map((block) => {
       if (block.type === 'heading') return `<h3>${esc(block.text)}</h3>`
       if (block.type === 'bullets') return `<ul>${block.items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`
+      if (block.type === 'items') return itemsPreview(detail, labels)
       return `<p>${block.lines.map((line) => esc(line)).join('<br>')}</p>`
     })
     .join('')
   const meta: string[] = []
-  if (detail.reference !== '') meta.push(`<p>Reference: ${esc(detail.reference)}</p>`)
-  if (detail.date !== '') meta.push(`<p class="right">Date: ${esc(detail.date)}</p>`)
-  const table = detail.items.length > 0
-    ? `<div class="table-wrap"><table><thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead><tbody>${detail.items
-        .map(
-          (item) => `<tr><td>${esc(item.description)}</td><td class="num">${esc(item.quantity)}</td><td class="num">${esc(item.unit_price)}</td><td class="num">${esc(item.amount)}</td></tr>`,
-        )
-        .join('')}</tbody></table></div>`
-    : ''
-  return `<article class="paper">
-  <div class="sheet-top"><span class="kind">${esc(KIND_LABELS[detail.kind])}</span>${draft ? `<span class="stamp">${esc(DRAFT_TITLE)}</span>` : ''}</div>
+  if (detail.reference !== '') meta.push(`<p>${esc(labels.reference)}: ${esc(detail.reference)}</p>`)
+  if (printedDate !== '') meta.push(`<p class="right">${esc(labels.date)}: ${esc(printedDate)}</p>`)
+  return `<article class="paper" lang="${detail.language}">
+  <div class="sheet-top"><span class="kind">${esc(labels.kind[detail.kind])}</span>${draft ? `<span class="stamp">${esc(labels.draftTitle)}</span>` : ''}</div>
   <h2>${esc(detail.title)}</h2>
   ${meta.length > 0 ? `<div class="meta">${meta.join('')}</div>` : ''}
   ${detail.recipient !== '' ? `<div class="party">${esc(detail.recipient)}</div>` : ''}
   ${detail.sender !== '' ? `<div class="party sender">${esc(detail.sender)}</div>` : ''}
   <hr>
   <div class="body">${blocks}</div>
-  ${table}
-  ${draft ? `<p class="draft-note">${esc(DRAFT_NOTE)}</p>` : ''}
+  ${draft ? `<p class="draft-note">${esc(labels.draftNote)}</p>` : ''}
 </article>`
 }
 
@@ -271,50 +276,113 @@ ${previewHtml(detail)}
   return shell(detail.title, prefix, body)
 }
 
+interface ItemRowValues {
+  description: string
+  quantity: string
+  unitPrice: string
+  amount: string
+}
+
 interface FormValues {
   title: string
   kind: string
+  language: string
   format: string
   reference: string
   date: string
   recipient: string
   sender: string
   text: string
-  items: string
+  items: ItemRowValues[]
 }
+
+const emptyItemRow = (): ItemRowValues => ({ description: '', quantity: '', unitPrice: '', amount: '' })
 
 const EMPTY_FORM: FormValues = {
   title: '',
   kind: 'letter',
+  language: 'en',
   format: 'pdf',
   reference: '',
   date: '',
   recipient: '',
   sender: '',
   text: '',
-  items: '',
+  items: [emptyItemRow()],
 }
 
 function valuesFromDetail(detail: DocumentDetailView): FormValues {
+  const items = detail.items.map((item) => ({
+    description: item.description,
+    quantity: item.quantity,
+    unitPrice: item.unit_price,
+    amount: item.amount,
+  }))
   return {
     title: detail.title,
     kind: detail.kind,
+    language: detail.language,
     format: formatOf(detail.files.map((file) => file.format)),
     reference: detail.reference,
     date: detail.date,
     recipient: detail.recipient,
     sender: detail.sender,
     text: detail.text,
-    items: itemsToText(
-      detail.items.map((item) => ({ description: item.description, quantity: item.quantity, unitPrice: item.unit_price, amount: item.amount })),
-    ),
+    items: items.length > 0 ? items : [emptyItemRow()],
   }
 }
 
+/** One item as four separate fields (description, qty, unit price, amount); __INDEX__ in the template is replaced when a row is added. */
+function itemRowHtml(index: number | string, row: ItemRowValues): string {
+  const suffix = String(index)
+  return `<div class="item-row">
+  <label>Description <input name="item-description-${suffix}" value="${esc(row.description)}" maxlength="300" autocomplete="off"></label>
+  <div class="item-nums">
+    <label>Qty <input name="item-quantity-${suffix}" value="${esc(row.quantity)}" maxlength="40" autocomplete="off"></label>
+    <label>Unit price <input name="item-unit_price-${suffix}" value="${esc(row.unitPrice)}" maxlength="40" autocomplete="off"></label>
+    <label>Amount <input name="item-amount-${suffix}" value="${esc(row.amount)}" maxlength="40" autocomplete="off"></label>
+  </div>
+  <button type="button" class="btn small danger remove-item">Remove item</button>
+</div>`
+}
+
+function itemsEditor(rows: readonly ItemRowValues[]): string {
+  const shown = rows.length > 0 ? rows : [emptyItemRow()]
+  return `<fieldset class="items-editor"><legend>Items</legend>
+  <p class="hint">Optional. No totals or tax are calculated. Put a line [items] in the text where the table belongs; without it the table goes after the intro paragraphs, before the first heading.</p>
+  <div id="item-rows" data-next-index="${String(shown.length)}">${shown.map((row, index) => itemRowHtml(index, row)).join('')}</div>
+  <template id="item-row-template">${itemRowHtml('__INDEX__', emptyItemRow())}</template>
+  <button type="button" class="btn small" id="add-item">+ Add item</button>
+</fieldset>`
+}
+
+const ITEMS_SCRIPT = `<script>(() => {
+  const rows = document.getElementById('item-rows')
+  const template = document.getElementById('item-row-template')
+  const add = document.getElementById('add-item')
+  if (!rows || !template || !add) return
+  let next = Number(rows.dataset.nextIndex || '0')
+  add.addEventListener('click', () => {
+    rows.insertAdjacentHTML('beforeend', template.innerHTML.replaceAll('__INDEX__', String(next)))
+    next += 1
+    rows.dataset.nextIndex = String(next)
+    const inputs = rows.querySelectorAll('.item-row:last-child input')
+    if (inputs.length > 0) inputs[0].focus()
+  })
+  rows.addEventListener('click', (event) => {
+    const button = event.target.closest('.remove-item')
+    if (!button) return
+    const row = button.closest('.item-row')
+    if (row) row.remove()
+  })
+})()</script>`
+
 function formPage(values: FormValues, options: { editing: boolean; id?: string; action: string; cancel: string; error?: string }, prefix: string): string {
-  const kindOptions = (Object.keys(KIND_NAMES) as DocumentKind[])
-    .map((kind) => `<option value="${kind}"${values.kind === kind ? ' selected' : ''}>${esc(KIND_NAMES[kind])}</option>`)
-    .join('')
+  const kindNames = labelsOf('en').kindName
+  const kindOptions = KINDS.map((kind) => `<option value="${kind}"${values.kind === kind ? ' selected' : ''}>${esc(kindNames[kind])}</option>`).join('')
+  const languageOptions = LANGUAGES.map(
+    (language) => `<option value="${language}"${values.language === language ? ' selected' : ''}>${esc(labelsOf(language).languageName)}</option>`,
+  ).join('')
   const formatOptions = [
     ['pdf', 'PDF'],
     ['docx', 'Word (.docx)'],
@@ -330,6 +398,7 @@ ${options.error === undefined ? '' : `<p class="error" role="alert">${esc(option
   <label>Title <input name="title" required maxlength="200" value="${esc(values.title)}" autocomplete="off"></label>
   <div class="row">
     <label>Kind <select name="kind">${kindOptions}</select></label>
+    <label>Language <select name="language">${languageOptions}</select></label>
     <label>Format <select name="format">${formatOptions}</select></label>
   </div>
   <div class="row">
@@ -338,14 +407,15 @@ ${options.error === undefined ? '' : `<p class="error" role="alert">${esc(option
   </div>
   <label>Recipient <textarea name="recipient" rows="3" maxlength="600" placeholder="Name&#10;Street&#10;City">${esc(values.recipient)}</textarea><small>Optional. One line per address line.</small></label>
   <label>Sender <textarea name="sender" rows="3" maxlength="600">${esc(values.sender)}</textarea><small>Optional. Shown in small type under the recipient.</small></label>
-  <label>Text <textarea name="text" rows="14" maxlength="20000" required>${esc(values.text)}</textarea><small>Plain text. A line starting with "## " is a heading, "- " starts a bullet, a blank line starts a paragraph. Text is shown as written, never as HTML.</small></label>
-  <label>Items <textarea name="items" rows="4" maxlength="4000" placeholder="Description | Quantity | Unit price | Amount">${esc(values.items)}</textarea><small>Optional; one item per line: Description | Quantity | Unit price | Amount. No totals or tax are calculated.</small></label>
+  <label>Text <textarea name="text" rows="14" maxlength="20000" required>${esc(values.text)}</textarea><small>Plain text. A line starting with "## " is a heading, "- " starts a bullet, a blank line starts a paragraph, and a line [items] marks where the items table goes. Text is shown as written, never as HTML.</small></label>
+  ${itemsEditor(values.items)}
   <div class="actions">
     <button class="btn primary" type="submit">${options.editing ? 'Save as new version' : 'Create document'}</button>
     <a class="btn ghost" href="${options.cancel}">Cancel</a>
     ${options.editing ? '<span class="muted">The previous version is kept.</span>' : ''}
   </div>
 </form>
+${ITEMS_SCRIPT}
 </main>`
   return shell(options.editing ? 'Edit document' : 'New document', prefix, body)
 }
@@ -379,25 +449,49 @@ function fieldOf(form: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+/** Reads the item rows sent as item-<field>-<index> fields, in index order (an added row after a removed one keeps its place). */
+function itemRowsFromForm(form: Record<string, unknown>): ItemRowValues[] {
+  const rows = new Map<number, ItemRowValues>()
+  const pattern = /^item-(description|quantity|unit_price|amount)-(\d+)$/
+  for (const [key, value] of Object.entries(form)) {
+    const match = pattern.exec(key)
+    if (match === null || typeof value !== 'string') continue
+    const field = match[1]
+    const index = Number(match[2])
+    const row = rows.get(index) ?? emptyItemRow()
+    if (field === 'description') row.description = value
+    else if (field === 'quantity') row.quantity = value
+    else if (field === 'unit_price') row.unitPrice = value
+    else row.amount = value
+    rows.set(index, row)
+  }
+  return [...rows.entries()].sort((left, right) => left[0] - right[0]).map((entry) => entry[1])
+}
+
 function valuesFromForm(form: Record<string, unknown>): FormValues {
+  const rows = itemRowsFromForm(form)
   return {
     title: fieldOf(form, 'title'),
     kind: fieldOf(form, 'kind'),
+    language: fieldOf(form, 'language') || 'en',
     format: fieldOf(form, 'format'),
     reference: fieldOf(form, 'reference'),
     date: fieldOf(form, 'date'),
     recipient: fieldOf(form, 'recipient'),
     sender: fieldOf(form, 'sender'),
     text: fieldOf(form, 'text'),
-    items: fieldOf(form, 'items'),
+    items: rows.length > 0 ? rows : [emptyItemRow()],
   }
 }
 
 function inputFromForm(values: FormValues): Record<string, unknown> {
-  const items = parseItemsText(values.items)
+  const items = values.items
+    .filter((row) => [row.description, row.quantity, row.unitPrice, row.amount].some((value) => value.trim() !== ''))
+    .map((row) => ({ description: row.description, quantity: row.quantity, unit_price: row.unitPrice, amount: row.amount }))
   return {
     title: values.title,
     kind: values.kind,
+    language: values.language === '' ? 'en' : values.language,
     format: values.format === '' ? 'pdf' : values.format,
     text: values.text,
     recipient: values.recipient,

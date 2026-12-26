@@ -2,12 +2,14 @@ import assert from 'node:assert/strict'
 import { inflateRawSync } from 'node:zlib'
 import { test } from 'node:test'
 import { generateDocx } from '../plugins/documents/docx.ts'
-import { DRAFT_NOTE, type DocumentContent } from '../plugins/documents/model.ts'
+import { labelsOf } from '../plugins/documents/i18n.ts'
+import type { DocumentContent } from '../plugins/documents/model.ts'
 import { ACCENTS } from './support.ts'
 
 const content = (overrides: Partial<DocumentContent> = {}): DocumentContent => ({
   title: 'Angebot für Herrn Novák',
   kind: 'offer',
+  language: 'en',
   formats: ['docx'],
   recipient: 'Herrn Jan Novák\nDlouhá 12',
   sender: 'Muster GmbH\nStraße 17',
@@ -124,7 +126,7 @@ test('an invoice draft is marked DRAFT in red at the top and bottom, and no tota
   )
   assert.ok(xml.includes('<w:color w:val="B42318"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr><w:t xml:space="preserve">DRAFT</w:t>'))
   assert.match(xml, /<w:t xml:space="preserve">INVOICE DRAFT<\/w:t>/)
-  assert.ok(xml.includes(DRAFT_NOTE))
+  assert.ok(xml.includes(labelsOf('en').draftNote))
   const plain = xml.replace(/<[^>]+>/g, '|')
   assert.doesNotMatch(plain, /1\.325,00|1,325|Subtotal|Total|VAT|MwSt\.|USt\./)
 })
@@ -134,4 +136,54 @@ test('a letter has no DRAFT mark; other Unicode (emoji, CJK) is stored as text i
   assert.doesNotMatch(letter, /DRAFT/)
   const unicode = xmlOf(generateDocx(content({ text: 'Hallo 中文 😀' })))
   assert.ok(unicode.includes('Hallo 中文 😀'))
+})
+
+test('all fixed words and the date follow the document language in the DOCX', () => {
+  const items = [{ description: 'Leistung', quantity: '1', unitPrice: '10,00 €', amount: '10,00 €' }]
+
+  // German invoice draft: ENTWURF in red at the top and in the note, German headings and date.
+  const de = xmlOf(generateDocx(content({ kind: 'invoice_draft', language: 'de', items, date: '2026-12-26' })))
+  for (const expected of ['RECHNUNGSENTWURF', '<w:t xml:space="preserve">ENTWURF</w:t>', 'Referenz: ANG-2026-042', 'Datum: 26.12.2026', 'Beschreibung', 'Menge', 'Einzelpreis', 'Betrag', labelsOf('de').draftNote]) {
+    assert.ok(de.includes(expected), `German DOCX has ${expected}`)
+  }
+  assert.ok(!de.includes('>DRAFT<') && !de.includes('>INVOICE DRAFT<') && !de.includes('Reference: ANG') && !de.includes('Date: 2026-12-26'))
+
+  // Czech letter: Czech labels and date.
+  const cs = xmlOf(generateDocx(content({ kind: 'letter', language: 'cs', date: '2026-12-26', items: [] })))
+  for (const expected of ['DOPIS', 'Označení: ANG-2026-042', 'Datum: 26. 12. 2026']) assert.ok(cs.includes(expected), `Czech DOCX has ${expected}`)
+  assert.ok(!cs.includes('>LETTER<') && !cs.includes('Reference:') && !cs.includes('Date:'))
+
+  // Russian invoice draft: the Russian DRAFT word and headings.
+  const ru = xmlOf(generateDocx(content({ kind: 'invoice_draft', language: 'ru', items, date: '2026-12-26' })))
+  for (const expected of ['ЧЕРНОВИК СЧЁТА', '<w:t xml:space="preserve">ЧЕРНОВИК</w:t>', 'Номер: ANG-2026-042', 'Дата: 26.12.2026', 'Описание', 'Кол-во', 'Цена за ед.', 'Сумма', labelsOf('ru').draftNote]) {
+    assert.ok(ru.includes(expected), `Russian DOCX has ${expected}`)
+  }
+  assert.ok(!ru.includes('>DRAFT<') && !ru.includes('>INVOICE DRAFT<'))
+
+  // Spanish and Ukrainian too.
+  const es = xmlOf(generateDocx(content({ kind: 'invoice_draft', language: 'es', items, date: '2026-12-26' })))
+  for (const expected of ['BORRADOR DE FACTURA', 'BORRADOR', 'Referencia: ANG-2026-042', 'Fecha: 26/12/2026', 'Descripción', 'Importe', labelsOf('es').draftNote]) assert.ok(es.includes(expected), `Spanish DOCX has ${expected}`)
+  const uk = xmlOf(generateDocx(content({ kind: 'invoice_draft', language: 'uk', items, date: '2026-12-26' })))
+  for (const expected of ['ЧЕРНЕТКА РАХУНКУ', 'ЧЕРНЕТКА', 'Номер: ANG-2026-042', 'Дата: 26.12.2026', 'Опис', 'Сума', labelsOf('uk').draftNote]) assert.ok(uk.includes(expected), `Ukrainian DOCX has ${expected}`)
+})
+
+test('the items table goes where [items] stands, else before the first heading, and the marker is never printed', () => {
+  const items = [{ description: 'Beratung', quantity: '1', unitPrice: '10,00 €', amount: '10,00 €' }]
+
+  const marked = xmlOf(generateDocx(content({ text: 'Einleitung\n\n## Leistungen\n- Punkt eins\n\n[items]\n\nSchluss', items })))
+  assert.ok(!marked.includes('[items]'))
+  assert.ok(marked.indexOf('Einleitung') < marked.indexOf('Leistungen'))
+  assert.ok(marked.indexOf('Punkt eins') < marked.indexOf('<w:tbl>'))
+  assert.ok(marked.indexOf('<w:tbl>') < marked.indexOf('Schluss'))
+
+  const fallback = xmlOf(generateDocx(content({ text: 'Anrede\n\nEinleitung\n\n## Leistungen\n- Punkt eins\n\nSchluss', items })))
+  assert.ok(fallback.indexOf('Einleitung') < fallback.indexOf('<w:tbl>'))
+  assert.ok(fallback.indexOf('<w:tbl>') < fallback.indexOf('Leistungen'))
+
+  const top = xmlOf(generateDocx(content({ text: '## Positionen\n\nText', items })))
+  assert.ok(top.indexOf('<w:tbl>') < top.indexOf('Positionen'))
+
+  const none = xmlOf(generateDocx(content({ text: 'Text\n\n[items]', items: [] })))
+  assert.ok(!none.includes('[items]'))
+  assert.ok(!none.includes('<w:tbl>'))
 })

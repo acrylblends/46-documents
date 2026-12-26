@@ -42,6 +42,7 @@ test('create returns the document and file references, never the file bytes', ()
     const created = await service.create(operationInput(sampleInput({ formats: ['pdf', 'docx'] })))
     assert.match(created.id, /^doc_[a-f0-9]{12}$/)
     assert.equal(created.version, 1)
+    assert.equal(created.language, 'de')
     assert.equal(created.is_draft, false)
     assert.equal(created.title, sampleInput().title)
     assert.deepEqual(created.formats, ['pdf', 'docx'])
@@ -253,6 +254,7 @@ test('an invoice draft is always flagged draft with a note; no amounts are compu
     const text = pdfPageTexts({
       title: detail.title,
       kind: 'invoice_draft',
+      language: 'en',
       formats: ['pdf'],
       recipient: detail.recipient,
       sender: detail.sender,
@@ -377,4 +379,31 @@ test('the detail and summary helpers back the page and 404 on unknown or out-of-
     assert.deepEqual(service.search('text').map((item) => item.id), [created.id])
     const view: DocumentWriteView = created
     assert.equal(view.files[0]?.sha256.length, 64)
+  }))
+
+test('the language is stored with each version, changes on update, and localizes the draft note and kind search', () =>
+  withService(async (service) => {
+    const created = await service.create({ title: 'Preisliste für Herrn Novák', kind: 'offer', language: 'de', format: 'both', text: 'Hallo', date: '2026-12-26' })
+    assert.equal(created.language, 'de')
+    assert.equal(service.read({ id: created.id }).language, 'de')
+    assert.equal(service.list({}).documents[0]?.language, 'de')
+    // The search finds the kind names of the document's language and the English ones.
+    assert.equal(service.list({ query: 'angebot' }).total, 1)
+    assert.equal(service.list({ query: 'offer' }).total, 1)
+
+    const updated = await service.update({ id: created.id, language: 'cs' })
+    assert.equal(updated.language, 'cs')
+    assert.equal(service.read({ id: created.id }).language, 'cs')
+    assert.equal(service.read({ id: created.id, version: 1 }).language, 'de')
+    assert.equal(service.list({ query: 'nabídka' }).total, 1)
+    assert.equal(service.list({ query: 'angebot' }).total, 0)
+
+    const draft = await service.create({ title: 'Návrh', kind: 'invoice_draft', language: 'cs', text: 'Text' })
+    assert.equal(draft.is_draft, true)
+    assert.match(draft.note ?? '', /NÁVRH/)
+    assert.match(draft.note ?? '', /částky/)
+    assert.doesNotMatch(draft.note ?? '', /DRAFT invoice/)
+    const germanDraft = await service.create({ title: 'Entwurf', kind: 'invoice_draft', language: 'de', text: 'Text' })
+    assert.match(germanDraft.note ?? '', /ENTWURF/)
+    assert.match(germanDraft.note ?? '', /Steuern/)
   }))

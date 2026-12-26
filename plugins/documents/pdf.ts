@@ -6,13 +6,8 @@
 import { deflateSync } from 'node:zlib'
 import { DocumentError } from './errors.ts'
 import { loadPdfFont, type TrueTypeFont } from './font.ts'
-import {
-  DRAFT_NOTE,
-  DRAFT_TITLE,
-  KIND_LABELS,
-  parseText,
-  type DocumentContent,
-} from './model.ts'
+import { formatDocumentDate, labelsOf } from './i18n.ts'
+import { layoutBlocks, type DocumentContent } from './model.ts'
 
 const PAGE_W = 595.28
 const PAGE_H = 841.89
@@ -221,12 +216,14 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
   const b = new LayoutBuilder(enc)
   const draft = content.kind === 'invoice_draft'
   const contentWidth = PAGE_W - MARGIN_X * 2
+  const labels = labelsOf(content.language)
+  const printedDate = formatDocumentDate(content.date, content.language)
 
   // Every page after the first carries a running header: the kind (and the DRAFT badge on a draft), or the title.
   b.continuation = (builder) => {
-    builder.draw(KIND_LABELS[content.kind], MARGIN_X, builder.y + 2, 8.3, { bold: true, color: COLOR.muted })
+    builder.draw(labels.kind[content.kind], MARGIN_X, builder.y + 2, 8.3, { bold: true, color: COLOR.muted })
     if (draft) {
-      const labelWidth = builder.enc.width(DRAFT_TITLE, 10)
+      const labelWidth = builder.enc.width(labels.draftTitle, 10)
       const badgeWidth = labelWidth + 16
       const badgeX = PAGE_W - MARGIN_X - badgeWidth
       const badgeTop = builder.y - 2
@@ -234,7 +231,7 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
       builder.page.ops.push(
         `q ${rgb(COLOR.danger)} ${badgeX.toFixed(2)} ${(PAGE_H - badgeTop - badgeHeight).toFixed(2)} ${badgeWidth.toFixed(2)} ${badgeHeight.toFixed(2)} re f Q`,
       )
-      builder.draw(DRAFT_TITLE, badgeX + 8, badgeTop + 2.8, 10, { color: COLOR.white, bold: true })
+      builder.draw(labels.draftTitle, badgeX + 8, badgeTop + 2.8, 10, { color: COLOR.white, bold: true })
     } else {
       const title = fitText(content.title, 8.5, contentWidth - 180, builder.enc)
       builder.draw(title, MARGIN_X, builder.y + 1.5, 8.5, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
@@ -244,9 +241,9 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
   }
 
   // Top row: the kind at the left, a red DRAFT badge at the right of every invoice draft.
-  b.draw(KIND_LABELS[content.kind], MARGIN_X, b.y + 3, 8.5, { bold: true, color: COLOR.muted })
+  b.draw(labels.kind[content.kind], MARGIN_X, b.y + 3, 8.5, { bold: true, color: COLOR.muted })
   if (draft) {
-    const labelWidth = enc.width(DRAFT_TITLE, 12)
+    const labelWidth = enc.width(labels.draftTitle, 12)
     const badgeWidth = labelWidth + 20
     const badgeX = PAGE_W - MARGIN_X - badgeWidth
     const badgeTop = b.y - 2
@@ -254,16 +251,16 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
     b.page.ops.push(
       `q ${rgb(COLOR.danger)} ${badgeX.toFixed(2)} ${(PAGE_H - badgeTop - badgeHeight).toFixed(2)} ${badgeWidth.toFixed(2)} ${badgeHeight.toFixed(2)} re f Q`,
     )
-    b.draw(DRAFT_TITLE, badgeX + 10, badgeTop + 3.2, 12, { color: COLOR.white, bold: true })
+    b.draw(labels.draftTitle, badgeX + 10, badgeTop + 3.2, 12, { color: COLOR.white, bold: true })
   }
   b.y += 26
 
   b.write(content.title, { size: 20, lineHeight: 25, bold: true })
   b.y += 6
 
-  if (content.reference !== '') b.write(`Reference: ${content.reference}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted })
-  if (content.date !== '') b.write(`Date: ${content.date}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted, align: 'right' })
-  if (content.reference !== '' || content.date !== '') b.y += 8
+  if (content.reference !== '') b.write(`${labels.reference}: ${content.reference}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted })
+  if (printedDate !== '') b.write(`${labels.date}: ${printedDate}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted, align: 'right' })
+  if (content.reference !== '' || printedDate !== '') b.y += 8
 
   if (content.recipient !== '') {
     for (const line of content.recipient.split('\n')) b.write(line, { size: 10.5, lineHeight: 15 })
@@ -278,37 +275,12 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
   b.rule(b.y + 4)
   b.y += 18
 
-  for (const block of parseText(content.text)) {
-    if (block.type === 'heading') {
-      b.y += 6
-      b.ensure(18 + 15)
-      b.write(block.text, { size: 12.5, lineHeight: 18, bold: true })
-      b.y += 2
-    } else if (block.type === 'paragraph') {
-      for (const line of block.lines) b.write(line, { size: 10.5, lineHeight: 15.2 })
-      b.y += 7
-    } else {
-      const indent = 14
-      for (const item of block.items) {
-        const lines = wrapText(item, 10.5, contentWidth - indent, enc)
-        for (const [index, line] of lines.entries()) {
-          b.ensure(15.2)
-          if (index === 0) b.draw('•', MARGIN_X, b.y, 10.5)
-          b.draw(line, MARGIN_X + indent, b.y, 10.5)
-          b.y += 15.2
-        }
-      }
-      b.y += 7
-    }
-  }
-
-  if (content.items.length > 0) {
-    b.y += 4
+  const drawTable = (): void => {
     const columns: Column[] = [
-      { key: 'description', label: 'Description', width: contentWidth * 0.5, align: 'left' },
-      { key: 'quantity', label: 'Qty', width: contentWidth * 0.12, align: 'right' },
-      { key: 'unitPrice', label: 'Unit price', width: contentWidth * 0.19, align: 'right' },
-      { key: 'amount', label: 'Amount', width: contentWidth * 0.19, align: 'right' },
+      { key: 'description', label: labels.table.description, width: contentWidth * 0.5, align: 'left' },
+      { key: 'quantity', label: labels.table.quantity, width: contentWidth * 0.12, align: 'right' },
+      { key: 'unitPrice', label: labels.table.unitPrice, width: contentWidth * 0.19, align: 'right' },
+      { key: 'amount', label: labels.table.amount, width: contentWidth * 0.19, align: 'right' },
     ]
     const lefts: number[] = []
     let cursor = MARGIN_X
@@ -316,19 +288,30 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
       lefts.push(cursor)
       cursor += column.width
     }
+    const headerSize = 8.3
+    const headerLineHeight = 11.2
+    const headerLines = columns.map((column) =>
+      wrapText(column.label, headerSize, column.width - (column.align === 'right' ? 4 : 6), enc),
+    )
+    const headerHeight = Math.max(1, ...headerLines.map((lines) => lines.length)) * headerLineHeight + 6
     const drawHeader = (): void => {
+      const top = b.y
       for (const [index, column] of columns.entries()) {
         const left = lefts[index] ?? MARGIN_X
-        if (column.align === 'right') {
-          b.draw(column.label, left + column.width - 2, b.y, 8.3, { bold: true, color: COLOR.muted, align: 'right', rightX: left + column.width - 2 })
-        } else {
-          b.draw(column.label, left, b.y, 8.3, { bold: true, color: COLOR.muted })
+        const lines = headerLines[index] ?? []
+        for (const [lineIndex, line] of lines.entries()) {
+          const lineTop = top + lineIndex * headerLineHeight
+          if (column.align === 'right') {
+            b.draw(line, left + column.width - 2, lineTop, headerSize, { bold: true, color: COLOR.muted, align: 'right', rightX: left + column.width - 2 })
+          } else {
+            b.draw(line, left, lineTop, headerSize, { bold: true, color: COLOR.muted })
+          }
         }
       }
-      b.rule(b.y + 12, COLOR.faint, 0.5)
-      b.y += 17
+      b.rule(top + headerHeight - 5, COLOR.faint, 0.5)
+      b.y = top + headerHeight
     }
-    b.ensure(18)
+    b.ensure(headerHeight + 4)
     drawHeader()
     for (const item of content.items) {
       const cellLines = columns.map((column) => {
@@ -361,6 +344,34 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
     b.y += 8
   }
 
+  const hasItems = content.items.length > 0
+  for (const block of layoutBlocks(content.text, hasItems)) {
+    if (block.type === 'heading') {
+      b.y += 6
+      b.ensure(18 + 15)
+      b.write(block.text, { size: 12.5, lineHeight: 18, bold: true })
+      b.y += 2
+    } else if (block.type === 'paragraph') {
+      for (const line of block.lines) b.write(line, { size: 10.5, lineHeight: 15.2 })
+      b.y += 7
+    } else if (block.type === 'bullets') {
+      const indent = 14
+      for (const item of block.items) {
+        const lines = wrapText(item, 10.5, contentWidth - indent, enc)
+        for (const [index, line] of lines.entries()) {
+          b.ensure(15.2)
+          if (index === 0) b.draw('•', MARGIN_X, b.y, 10.5)
+          b.draw(line, MARGIN_X + indent, b.y, 10.5)
+          b.y += 15.2
+        }
+      }
+      b.y += 7
+    } else {
+      b.y += 4
+      drawTable()
+    }
+  }
+
   // Footers on every page: the draft note (red) on invoice drafts, else the title; and the page number.
   const total = b.pages.length
   for (const [index, page] of b.pages.entries()) {
@@ -369,10 +380,10 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
       `q ${rgb(COLOR.faint)} 0.5 w ${MARGIN_X.toFixed(2)} ${(PAGE_H - ruleTop).toFixed(2)} m ${(PAGE_W - MARGIN_X).toFixed(2)} ${(PAGE_H - ruleTop).toFixed(2)} l S Q`,
     )
     const textTop = ruleTop + 8
-    const pageLabel = `Page ${String(index + 1)} of ${String(total)}`
+    const pageLabel = labels.page(index + 1, total)
     const leftWidth = contentWidth - enc.width(pageLabel, 8) - 16
     if (draft) {
-      drawText(enc, page, fitText(DRAFT_NOTE, 8, leftWidth, enc), MARGIN_X, textTop, 8, { color: COLOR.danger })
+      drawText(enc, page, fitText(labels.draftNote, 8, leftWidth, enc), MARGIN_X, textTop, 8, { color: COLOR.danger })
     } else {
       drawText(enc, page, fitText(content.title, 8, leftWidth, enc), MARGIN_X, textTop, 8, { color: COLOR.muted })
     }
@@ -385,22 +396,26 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
 /** Every character the PDF will draw, checked against the embedded font. */
 export function assertPdfCovers(content: DocumentContent): void {
   const font = loadPdfFont()
+  const labels = labelsOf(content.language)
   const strings: string[] = [
     content.title,
     content.recipient,
     content.sender,
     content.reference,
-    content.date,
     content.text,
-    KIND_LABELS[content.kind],
-    DRAFT_NOTE,
-    'Reference: ',
-    'Date: ',
-    'Description',
-    'Qty',
-    'Unit price',
-    'Amount',
-    'Page 0123456789 of',
+    formatDocumentDate(content.date, content.language),
+    labels.kind[content.kind],
+    labels.reference,
+    labels.date,
+    labels.table.description,
+    labels.table.quantity,
+    labels.table.unitPrice,
+    labels.table.amount,
+    labels.page(1, 10),
+    labels.page(10, 10),
+    labels.draftTitle,
+    labels.draftNote,
+    '0123456789',
     '•',
   ]
   for (const item of content.items) strings.push(item.description, item.quantity, item.unitPrice, item.amount)

@@ -4,13 +4,8 @@
  * letters are the right characters in every reader; nothing is fetched and no dependency is added.
  */
 import { deflateRawSync } from 'node:zlib'
-import {
-  DRAFT_NOTE,
-  DRAFT_TITLE,
-  KIND_LABELS,
-  parseText,
-  type DocumentContent,
-} from './model.ts'
+import { formatDocumentDate, labelsOf, type DocumentLabels } from './i18n.ts'
+import { layoutBlocks, type DocumentContent } from './model.ts'
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 
@@ -167,11 +162,11 @@ const MUTED = '6B7280'
 const DANGER = 'B42318'
 const CONTENT_WIDTH = 9638 // A4 width 11906 twips minus two 1134 twip margins
 
-const COLUMNS: ReadonlyArray<{ key: 'description' | 'quantity' | 'unitPrice' | 'amount'; label: string; width: number; right: boolean }> = [
-  { key: 'description', label: 'Description', width: 5038, right: false },
-  { key: 'quantity', label: 'Qty', width: 1100, right: true },
-  { key: 'unitPrice', label: 'Unit price', width: 1750, right: true },
-  { key: 'amount', label: 'Amount', width: 1750, right: true },
+const COLUMNS: ReadonlyArray<{ key: 'description' | 'quantity' | 'unitPrice' | 'amount'; width: number; right: boolean }> = [
+  { key: 'description', width: 5038, right: false },
+  { key: 'quantity', width: 1100, right: true },
+  { key: 'unitPrice', width: 1750, right: true },
+  { key: 'amount', width: 1750, right: true },
 ]
 
 function cell(text: string, width: number, options: { bold?: boolean; right?: boolean; fill?: string; color?: string; size?: number } = {}): string {
@@ -203,8 +198,8 @@ function itemRow(cells: readonly { text: string; right?: boolean }[], header: bo
   return `<w:tr>${xml}</w:tr>`
 }
 
-function itemsTable(items: DocumentContent['items']): string {
-  const header = itemRow(COLUMNS.map((column) => ({ text: column.label, right: column.right })), true)
+function itemsTable(items: DocumentContent['items'], labels: DocumentLabels): string {
+  const header = itemRow(COLUMNS.map((column) => ({ text: labels.table[column.key], right: column.right })), true)
   const rows = items.map((item) =>
     itemRow(COLUMNS.map((column) => ({ text: item[column.key], right: column.right })), false),
   )
@@ -215,15 +210,17 @@ function itemsTable(items: DocumentContent['items']): string {
 export function documentXml(content: DocumentContent): string {
   const body: string[] = []
   const draft = content.kind === 'invoice_draft'
+  const labels = labelsOf(content.language)
+  const printedDate = formatDocumentDate(content.date, content.language)
 
   if (draft) {
-    body.push(paragraph(run(DRAFT_TITLE, { bold: true, color: DANGER, size: 56 }), { before: 0, after: 40 }))
+    body.push(paragraph(run(labels.draftTitle, { bold: true, color: DANGER, size: 56 }), { before: 0, after: 40 }))
   }
-  body.push(paragraph(run(KIND_LABELS[content.kind], { bold: true, color: MUTED, size: SMALL }), { before: 0, after: 60 }))
+  body.push(paragraph(run(labels.kind[content.kind], { bold: true, color: MUTED, size: SMALL }), { before: 0, after: 60 }))
   body.push(paragraph(run(content.title), { style: 'Title' }))
 
-  if (content.reference !== '') body.push(paragraph(run(`Reference: ${content.reference}`, { color: MUTED, size: 19 }), { before: 0, after: 20 }))
-  if (content.date !== '') body.push(paragraph(run(`Date: ${content.date}`, { color: MUTED, size: 19 }), { before: 0, after: 20 }))
+  if (content.reference !== '') body.push(paragraph(run(`${labels.reference}: ${content.reference}`, { color: MUTED, size: 19 }), { before: 0, after: 20 }))
+  if (printedDate !== '') body.push(paragraph(run(`${labels.date}: ${printedDate}`, { color: MUTED, size: 19 }), { before: 0, after: 20 }))
 
   body.push(paragraph('', { border: true, before: 60, after: 200 }))
 
@@ -236,25 +233,24 @@ export function documentXml(content: DocumentContent): string {
     body.push(paragraph('', { before: 0, after: 80, line: 240 }))
   }
 
-  for (const block of parseText(content.text)) {
+  const hasItems = content.items.length > 0
+  for (const block of layoutBlocks(content.text, hasItems)) {
     if (block.type === 'heading') {
       body.push(paragraph(run(block.text), { style: 'Heading1' }))
     } else if (block.type === 'paragraph') {
       body.push(paragraph(linesRuns(block.lines), { after: 140, line: 276 }))
-    } else {
+    } else if (block.type === 'bullets') {
       for (const item of block.items) {
         body.push(paragraph(run(`• ${item}`), { indentLeft: 360, hanging: 220, after: 40, line: 276 }))
       }
+    } else {
+      body.push(itemsTable(content.items, labels))
+      body.push(paragraph('', { before: 0, after: 60, line: 240 }))
     }
   }
 
-  if (content.items.length > 0) {
-    body.push(itemsTable(content.items))
-    body.push(paragraph('', { before: 0, after: 60, line: 240 }))
-  }
-
   if (draft) {
-    body.push(paragraph(run(DRAFT_NOTE, { bold: true, color: DANGER, size: SMALL }), { before: 240, after: 0 }))
+    body.push(paragraph(run(labels.draftNote, { bold: true, color: DANGER, size: SMALL }), { before: 240, after: 0 }))
   }
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document xmlns:w="${W_NS}"><w:body>${body.join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`

@@ -8,15 +8,30 @@ import { formPost, operationInput, removeHome, sampleInput, scratchHome, withApp
 const formValues = (overrides: Record<string, string> = {}): Record<string, string> => ({
   title: 'Angebot für Herrn Novák',
   kind: 'offer',
+  language: 'en',
   format: 'pdf',
   reference: 'ANG-2026-042',
   date: '2026-12-26',
   recipient: 'Herrn Jan Novák\nDlouhá 12',
   sender: 'Muster GmbH\nStraße 17',
   text: 'Sehr geehrter Herr Novák,\n\n## Leistungen\n- Beratung\n- Lieferung',
-  items: 'Beratung | 5 h | 95,00 € | 475,00 €\nLieferung | 1 | 850,00 € | 850,00 €',
+  'item-description-0': 'Beratung',
+  'item-quantity-0': '5 h',
+  'item-unit_price-0': '95,00 €',
+  'item-amount-0': '475,00 €',
+  'item-description-1': 'Lieferung',
+  'item-quantity-1': '1',
+  'item-unit_price-1': '850,00 €',
+  'item-amount-1': '850,00 €',
   ...overrides,
 })
+
+const EMPTY_ITEM_1 = {
+  'item-description-1': '',
+  'item-quantity-1': '',
+  'item-unit_price-1': '',
+  'item-amount-1': '',
+}
 
 test('the page creates a document from the form and shows it as the files read', () =>
   withApp(async (app) => {
@@ -33,9 +48,14 @@ test('the page creates a document from the form and shows it as the files read',
     assert.match(html, /<span class="kind">INVOICE DRAFT<\/span>/)
     assert.match(html, /<span class="stamp">DRAFT<\/span>/)
     assert.match(html, /class="draft-note">DRAFT - not a tax document/)
+    assert.match(html, /Reference: ANG-2026-042/)
+    assert.match(html, /Date: 26 December 2026/)
     assert.match(html, /<h3>Leistungen<\/h3>/)
     assert.match(html, /<li>Beratung<\/li>/)
     assert.match(html, /475,00 €/)
+    // Without a [items] line the table stands before the first heading, after the intro paragraph.
+    assert.ok(html.indexOf('<table>') < html.indexOf('<h3>Leistungen</h3>'))
+    assert.ok(html.indexOf('Sehr geehrter Herr Novák,') < html.indexOf('<table>'))
     assert.match(html, /href="\/documents\/doc_[a-f0-9]+\/files\/pdf\?version=1"/)
     assert.match(html, /href="\/documents\/doc_[a-f0-9]+\/files\/docx\?version=1"/)
     assert.match(html, /href="\/documents\/doc_[a-f0-9]+\/edit"/)
@@ -113,8 +133,10 @@ test('broken form input is refused with a 400 page that keeps what was typed and
       [formValues({ date: '2026-02-30' }), /not a day of the calendar/],
       [formValues({ text: '   ' }), /text is required/],
       [formValues({ kind: 'invoice' }), /kind must be one of/],
-      [formValues({ items: 'a | b | c | d | e' }), /more than four parts/],
-      [formValues({ items: '| nur Betrag' }), /needs a description/],
+      [formValues({ language: 'fr' }), /language must be one of en, de, cs, es, ru, uk/],
+      [formValues({ 'item-description-0': '' }), /items\[0\]\.description is required/],
+      [formValues({ 'item-quantity-1': 'x'.repeat(41) }), /items\[1\]\.quantity is longer than 40 characters/],
+      [formValues({ 'item-description-0': 'x'.repeat(301) }), /items\[0\]\.description is longer than 300 characters/],
     ]
     for (const [values, pattern] of cases) {
       const response = await app.root.router.request('/new', formPost(values))
@@ -135,23 +157,60 @@ test('the edit form saves a new version, keeps the old one, and both can be view
     const editHtml = await editPage.text()
     assert.match(editHtml, /value="Angebot für Herrn Novák"/)
     assert.match(editHtml, /Sehr geehrter Herr Novák,/)
-    assert.match(editHtml, /Beratung und Planung \| 5 h \| 95,00 € \| 475,00 €/)
+    // The items are one row of separate fields per column, not a "|" text.
+    assert.match(editHtml, /name="item-description-0" value="Beratung und Planung"/)
+    assert.match(editHtml, /name="item-quantity-0" value="5 h"/)
+    assert.match(editHtml, /name="item-unit_price-0" value="95,00 €"/)
+    assert.match(editHtml, /name="item-amount-0" value="475,00 €"/)
+    assert.match(editHtml, /name="item-description-1" value="Lieferung und Montage"/)
+    assert.match(editHtml, /id="add-item"/)
+    assert.match(editHtml, /id="item-row-template"/)
+    assert.match(editHtml, /class="btn small danger remove-item"/)
+    assert.ok(!editHtml.includes('name="items"'))
+    // The language select shows the document's language (sampleInput is German) selected.
+    assert.match(editHtml, /<select name="language">.*<option value="de" selected>Deutsch<\/option>/)
     assert.match(editHtml, /Save as new version/)
     assert.match(editHtml, /The previous version is kept/)
 
     const before = app.root.documents.download(created.id, 'pdf', 1)?.bytes
     const saved = await app.root.router.request(
       `/documents/${created.id}/edit`,
-      formPost(formValues({ title: 'Angebot, zweite Fassung', format: 'both', text: 'Neuer Text für Herrn Novák.\n\n- Punkt eins', items: 'Nur eine Position' })),
+      formPost(
+        formValues({
+          title: 'Angebot, zweite Fassung',
+          language: 'de',
+          format: 'both',
+          text: 'Neuer Text für Herrn Novák.\n\n## Positionen\n\n[items]\n\n- Punkt eins',
+          'item-description-0': 'Nur eine Position',
+          'item-quantity-0': '',
+          'item-unit_price-0': '',
+          'item-amount-0': '',
+          ...EMPTY_ITEM_1,
+        }),
+      ),
     )
     assert.equal(saved.status, 303)
     assert.equal(saved.headers.get('location'), `/documents/${created.id}`)
+
+    const savedDetail = app.root.documents.read({ id: created.id })
+    assert.equal(savedDetail.items.length, 1)
+    assert.equal(savedDetail.items[0]?.description, 'Nur eine Position')
+    assert.equal(savedDetail.language, 'de')
 
     const current = await (await app.root.router.request(`/documents/${created.id}`)).text()
     assert.match(current, /Angebot, zweite Fassung/)
     assert.match(current, /Neuer Text für Herrn Novák/)
     assert.match(current, /Punkt eins/)
     assert.match(current, /Nur eine Position/)
+    assert.doesNotMatch(current, /Lieferung und Montage/)
+    assert.match(current, /<span class="kind">ANGEBOT<\/span>/)
+    assert.match(current, /Referenz: ANG-2026-042/)
+    assert.match(current, /Datum: 26\.12\.2026/)
+    assert.match(current, /<th>Beschreibung<\/th>/)
+    // "[items]" after the heading: the table stands after the heading and before the bullets.
+    assert.ok(current.indexOf('<h3>Positionen</h3>') < current.indexOf('<table>'))
+    assert.ok(current.indexOf('<table>') < current.indexOf('<li>Punkt eins</li>'))
+    assert.ok(!current.includes('[items]'))
     assert.match(current, /<strong>Version 2<\/strong> <span class="pill ok">Current<\/span>/)
     assert.match(current, /<strong>Version 1<\/strong>/)
     assert.match(current, /href="\/documents\/doc_[a-f0-9]+\/edit">Edit<\/a>/)
@@ -162,6 +221,10 @@ test('the edit form saves a new version, keeps the old one, and both can be view
     assert.match(old, /Viewing version 1 of 2; the older version is kept/)
     assert.match(old, /Angebot für Herrn Novák/)
     assert.match(old, /Sehr geehrter Herr Novák,/)
+    // The old version keeps its own language: German labels and the German date.
+    assert.match(old, /<span class="kind">ANGEBOT<\/span>/)
+    assert.match(old, /Datum: 26\.12\.2026/)
+    assert.doesNotMatch(old, /<span class="kind">OFFER<\/span>/)
     assert.match(old, /files\/pdf\?version=1/)
     assert.doesNotMatch(old, /files\/docx\?version=1/)
     const oldDownload = await app.root.router.request(`/documents/${created.id}/files/pdf?version=1`)
@@ -240,4 +303,109 @@ test('form posts without a same-origin header are refused (csrf) and change noth
     const wrongOrigin = await app.root.router.request('/new', formPost(formValues(), { origin: 'http://evil.example' }))
     assert.equal(wrongOrigin.status, 403)
     assert.equal(app.root.documents.list({}).total, 0)
+  }))
+
+test('the item editor sends one field per column, keeps row order, skips empty rows and has add and remove controls', () =>
+  withApp(async (app) => {
+    const newPage = await (await app.root.router.request('/new')).text()
+    for (const field of ['description', 'quantity', 'unit_price', 'amount']) {
+      assert.ok(newPage.includes(`name="item-${field}-0"`), `new form has item-${field}-0`)
+    }
+    assert.match(newPage, /id="add-item">\+ Add item<\/button>/)
+    assert.match(newPage, /id="item-row-template"/)
+    assert.match(newPage, /class="btn small danger remove-item"/)
+    assert.match(newPage, /data-next-index="1"/)
+    assert.match(newPage, /template\.innerHTML\.replaceAll\('__INDEX__'/)
+    assert.ok(!newPage.includes('name="items"'))
+    assert.match(newPage, /<select name="language">.*<option value="en" selected>English<\/option>/)
+
+    // An all-empty item row is skipped and the marker [items] disappears when there are no items.
+    const emptyRow = formValues({
+      text: 'Nur Text\n\n[items]',
+      'item-description-0': '   ',
+      'item-quantity-0': '',
+      'item-unit_price-0': '',
+      'item-amount-0': '',
+      ...EMPTY_ITEM_1,
+    })
+    const emptied = await app.root.router.request('/new', formPost(emptyRow))
+    assert.equal(emptied.status, 303)
+    const emptyId = (emptied.headers.get('location') ?? '').split('/')[2] ?? ''
+    const emptyDetail = await (await app.root.router.request(`/documents/${emptyId}`)).text()
+    assert.ok(!emptyDetail.includes('<table'))
+    assert.ok(!emptyDetail.includes('[items]'))
+    const emptyRead = app.root.documents.read({ id: emptyId }) as { items: unknown[] }
+    assert.deepEqual(emptyRead.items, [])
+
+    // Rows may carry the indices left after rows were removed; they are read in index order (2 before 5 here).
+    const gapped = formValues({
+      title: 'Lücken',
+      text: 'Einleitung\n\n## Positionen\n\n[items]\n\nSchluss',
+      ...EMPTY_ITEM_1,
+      'item-description-0': '',
+      'item-quantity-0': '',
+      'item-unit_price-0': '',
+      'item-amount-0': '',
+      'item-description-5': 'Zweite Zeile',
+      'item-quantity-5': '2',
+      'item-unit_price-5': '20,00 €',
+      'item-amount-5': '40,00 €',
+      'item-description-2': 'Erste Zeile',
+      'item-quantity-2': '1',
+      'item-unit_price-2': '10,00 €',
+      'item-amount-2': '10,00 €',
+    })
+    const gappedResponse = await app.root.router.request('/new', formPost(gapped))
+    assert.equal(gappedResponse.status, 303)
+    const gappedId = (gappedResponse.headers.get('location') ?? '').split('/')[2] ?? ''
+    const gappedRead = app.root.documents.read({ id: gappedId }) as { items: Array<{ description: string; quantity: string; unit_price: string }> }
+    assert.deepEqual(gappedRead.items.map((item) => item.description), ['Erste Zeile', 'Zweite Zeile'])
+    assert.equal(gappedRead.items[0]?.quantity, '1')
+    assert.equal(gappedRead.items[0]?.unit_price, '10,00 €')
+    const gappedDetail = await (await app.root.router.request(`/documents/${gappedId}`)).text()
+    assert.ok(gappedDetail.indexOf('Einleitung') < gappedDetail.indexOf('Positionen'))
+    assert.ok(gappedDetail.indexOf('<table>') < gappedDetail.indexOf('Schluss'))
+    assert.ok(gappedDetail.indexOf('Erste Zeile') < gappedDetail.indexOf('Zweite Zeile'))
+  }))
+
+test('changing the language on the edit form changes the labels and date in the preview, and the old version keeps its language', () =>
+  withApp(async (app) => {
+    const createdResponse = await app.root.router.request(
+      '/new',
+      formPost(
+        formValues({
+          title: 'Rechnung für Herrn Novák',
+          kind: 'invoice_draft',
+          language: 'de',
+          format: 'both',
+          text: 'Sehr geehrter Herr Novák,\n\n## Positionen\n\n[items]\n\nMit freundlichen Grüßen',
+        }),
+      ),
+    )
+    assert.equal(createdResponse.status, 303)
+    const id = (createdResponse.headers.get('location') ?? '').split('/')[2] ?? ''
+    const german = await (await app.root.router.request(`/documents/${id}`)).text()
+    for (const expected of ['lang="de"', '<span class="kind">RECHNUNGSENTWURF</span>', '<span class="stamp">ENTWURF</span>', 'Referenz: ANG-2026-042', 'Datum: 26.12.2026', '<th>Beschreibung</th>', '<th class="num">Menge</th>', '<th class="num">Einzelpreis</th>', '<th class="num">Betrag</th>', 'ENTWURF - kein Steuerdokument']) {
+      assert.ok(german.includes(expected), `German preview has ${expected}`)
+    }
+    for (const english of ['>DRAFT<', 'INVOICE DRAFT', 'Reference: ANG-2026-042', 'Date: 26 December 2026', '<th>Description</th>', 'not a tax document']) {
+      assert.ok(!german.includes(english), `German preview has no ${english}`)
+    }
+
+    const editHtml = await (await app.root.router.request(`/documents/${id}/edit`)).text()
+    assert.match(editHtml, /<select name="language">.*<option value="de" selected>Deutsch<\/option>/)
+
+    const changed = await app.root.router.request(
+      `/documents/${id}/edit`,
+      formPost(formValues({ title: 'Rechnung für Herrn Novák', kind: 'invoice_draft', language: 'cs', format: 'pdf', ...EMPTY_ITEM_1 })),
+    )
+    assert.equal(changed.status, 303)
+    const czech = await (await app.root.router.request(`/documents/${id}`)).text()
+    for (const expected of ['lang="cs"', '<span class="kind">NÁVRH FAKTURY</span>', '<span class="stamp">NÁVRH</span>', 'Označení: ANG-2026-042', 'Datum: 26. 12. 2026', 'NÁVRH - není daňový doklad']) {
+      assert.ok(czech.includes(expected), `Czech preview has ${expected}`)
+    }
+    const oldGerman = await (await app.root.router.request(`/documents/${id}?version=1`)).text()
+    assert.ok(oldGerman.includes('<span class="kind">RECHNUNGSENTWURF</span>'))
+    assert.ok(oldGerman.includes('Datum: 26.12.2026'))
+    assert.ok(oldGerman.includes('<th>Beschreibung</th>'))
   }))

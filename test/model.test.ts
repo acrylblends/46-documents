@@ -4,9 +4,9 @@ import { DocumentError } from '../plugins/documents/errors.ts'
 import {
   filenameFor,
   formatOf,
-  itemsToText,
+  layoutBlocks,
   parseFormat,
-  parseItemsText,
+  parseLanguage,
   parseText,
   slugify,
   validateCreate,
@@ -38,6 +38,61 @@ test('parseText reads headings, bullets and paragraphs; markers only count at th
   ])
   assert.deepEqual(parseText('##NoSpace'), [{ type: 'heading', text: 'NoSpace' }])
   assert.deepEqual(parseText('a\n-\nb'), [{ type: 'paragraph', lines: ['a', '-', 'b'] }])
+  // A line [items] is the marker where the items table belongs, never printed text.
+  assert.deepEqual(parseText('Intro\n\n[items]\n\n## Next'), [
+    { type: 'paragraph', lines: ['Intro'] },
+    { type: 'items' },
+    { type: 'heading', text: 'Next' },
+  ])
+  assert.deepEqual(parseText('A [items] inside a line stays text'), [{ type: 'paragraph', lines: ['A [items] inside a line stays text'] }])
+})
+
+test('layoutBlocks puts the items table where [items] stands, else before the first heading, else after the first paragraph', () => {
+  const marker = 'Einleitung\n\n## Leistungen\n- Punkt\n\n[items]\n\nSchluss'
+  assert.deepEqual(layoutBlocks(marker, true), [
+    { type: 'paragraph', lines: ['Einleitung'] },
+    { type: 'heading', text: 'Leistungen' },
+    { type: 'bullets', items: ['Punkt'] },
+    { type: 'items' },
+    { type: 'paragraph', lines: ['Schluss'] },
+  ])
+  // A second [items] line is dropped; without items every marker is dropped and no table appears.
+  assert.deepEqual(layoutBlocks('[items]\n\nText\n\n[items]', true), [{ type: 'items' }, { type: 'paragraph', lines: ['Text'] }])
+  assert.deepEqual(layoutBlocks(marker, false), [
+    { type: 'paragraph', lines: ['Einleitung'] },
+    { type: 'heading', text: 'Leistungen' },
+    { type: 'bullets', items: ['Punkt'] },
+    { type: 'paragraph', lines: ['Schluss'] },
+  ])
+
+  // No marker: directly after the intro paragraphs, before the first heading.
+  const headingText = 'Sehr geehrter Herr Novák,\n\nvielen Dank für Ihre Anfrage.\n\n## Leistungen\n- Beratung\n\nMit freundlichen Grüßen'
+  assert.deepEqual(layoutBlocks(headingText, true), [
+    { type: 'paragraph', lines: ['Sehr geehrter Herr Novák,'] },
+    { type: 'paragraph', lines: ['vielen Dank für Ihre Anfrage.'] },
+    { type: 'items' },
+    { type: 'heading', text: 'Leistungen' },
+    { type: 'bullets', items: ['Beratung'] },
+    { type: 'paragraph', lines: ['Mit freundlichen Grüßen'] },
+  ])
+  // Text that starts with a heading gets the table at the top, before it.
+  assert.deepEqual(layoutBlocks('## Positionen\n\nText', true), [{ type: 'items' }, { type: 'heading', text: 'Positionen' }, { type: 'paragraph', lines: ['Text'] }])
+  // No heading at all: after the first paragraph (a closing greeting is not guessable).
+  assert.deepEqual(layoutBlocks('Anrede\n\nEinleitung\n\nGruß', true), [
+    { type: 'paragraph', lines: ['Anrede'] },
+    { type: 'items' },
+    { type: 'paragraph', lines: ['Einleitung'] },
+    { type: 'paragraph', lines: ['Gruß'] },
+  ])
+  assert.deepEqual(layoutBlocks('', true), [{ type: 'items' }])
+  assert.deepEqual(layoutBlocks('Nur Text', true), [{ type: 'paragraph', lines: ['Nur Text'] }, { type: 'items' }])
+})
+
+test('the language defaults to English, accepts the six languages and refuses others', () => {
+  assert.equal(parseLanguage(undefined), 'en')
+  for (const language of ['en', 'de', 'cs', 'es', 'ru', 'uk']) assert.equal(parseLanguage(language), language)
+  assert.throws(() => parseLanguage('fr'), /language must be one of en, de, cs, es, ru, uk/)
+  assert.throws(() => parseLanguage(7), /language must be one of/)
 })
 
 test('validateCreate accepts a full document and normalises line endings, tabs and formats', () => {
@@ -51,8 +106,11 @@ test('validateCreate accepts a full document and normalises line endings, tabs a
   assert.equal(input.text, 'Line one\n  Line two\nLine three')
   assert.equal(input.items.length, 2)
   assert.deepEqual(input.items[0], { description: 'Beratung und Planung', quantity: '5 h', unitPrice: '95,00 €', amount: '475,00 €' })
-  // Format is optional and defaults to PDF.
+  // Format is optional and defaults to PDF; language is optional and defaults to English; both are stored.
   assert.deepEqual(validateCreate({ title: 'T', kind: 'letter', text: 'Body' }).formats, ['pdf'])
+  assert.equal(validateCreate({ title: 'T', kind: 'letter', text: 'Body' }).language, 'en')
+  assert.equal(validateCreate({ title: 'T', kind: 'letter', text: 'Body', language: 'de' }).language, 'de')
+  assert.equal(validateCreate({ ...operationInput(sampleInput()), language: 'uk' }).language, 'uk')
   assert.deepEqual(parseFormat('docx'), ['docx'])
   assert.equal(formatOf(['docx']), 'docx')
   assert.equal(formatOf(['pdf']), 'pdf')
@@ -72,6 +130,8 @@ test('validateCreate refuses broken input with plain sentences', () => {
   bad(() => validateCreate({ ...base, title: 42 }), /title must be text/)
   bad(() => validateCreate({ ...base, kind: 'invoice' }), /kind must be one of letter, offer, invoice_draft, meeting_notes/)
   bad(() => validateCreate({ ...base, format: 'png' }), /format must be pdf, docx or both/)
+  bad(() => validateCreate({ ...base, language: 'fr' }), /language must be one of en, de, cs, es, ru, uk/)
+  bad(() => validateCreate({ ...base, language: 'EN' }), /language must be one of/)
   bad(() => validateCreate({ ...base, text: '   ' }), /text is required/)
   bad(() => validateCreate({ ...base, text: 'x'.repeat(20001) }), /text is longer than 20000/)
   bad(() => validateCreate({ ...base, text: Array.from({ length: 1001 }, () => 'a').join('\n') }), /more than 1000 lines/)
@@ -105,14 +165,15 @@ test('ids, read, list, update and delete inputs have their own limits', () => {
   bad(() => validateListInput({ limit: 0 }), /limit must be a whole number from 1 to 100/)
   bad(() => validateListInput({ limit: 101 }), /limit must be a whole number from 1 to 100/)
 
-  const patch = validateUpdate({ id: 'doc_1', title: 'Neu', expected_version: 3, date: '' })
+  const patch = validateUpdate({ id: 'doc_1', title: 'Neu', expected_version: 3, date: '', language: 'cs' })
   assert.equal(patch.id, 'doc_1')
   assert.equal(patch.expectedVersion, 3)
-  assert.deepEqual(patch.patch, { title: 'Neu', date: '' })
+  assert.deepEqual(patch.patch, { title: 'Neu', language: 'cs', date: '' })
   bad(() => validateUpdate({ id: 'doc_1' }), /Give at least one field to change/)
   bad(() => validateUpdate({ title: 'Neu' }), /id is required/)
   bad(() => validateUpdate({ id: 'doc_1', expected_version: 0, title: 'x' }), /expected_version must be a whole number/)
   bad(() => validateUpdate({ id: 'doc_1', nope: 1 }), /Unknown field "nope"/)
+  bad(() => validateUpdate({ id: 'doc_1', language: 'xx' }), /language must be one of/)
 
   assert.deepEqual(validateDeleteInput({ id: 'doc_1', confirm: true }), { id: 'doc_1', confirm: true })
   assert.deepEqual(validateDeleteInput({ id: 'doc_1' }), { id: 'doc_1', confirm: false })
@@ -145,20 +206,3 @@ test('slugify and filenameFor give safe file names for Czech, German, Russian an
   }
 })
 
-test('itemsToText and parseItemsText round-trip one to four fields and refuse broken lines', () => {
-  const items = [
-    { description: 'Beratung', quantity: '5 h', unitPrice: '95,00 €', amount: '475,00 €' },
-    { description: 'Nur Text', quantity: '', unitPrice: '', amount: '' },
-    { description: 'Zwei Felder', quantity: '2', unitPrice: '', amount: '' },
-  ]
-  const text = itemsToText(items)
-  assert.equal(text, 'Beratung | 5 h | 95,00 € | 475,00 €\nNur Text\nZwei Felder | 2')
-  assert.deepEqual(parseItemsText(text), [
-    { description: 'Beratung', quantity: '5 h', unit_price: '95,00 €', amount: '475,00 €' },
-    { description: 'Nur Text', quantity: '', unit_price: '', amount: '' },
-    { description: 'Zwei Felder', quantity: '2', unit_price: '', amount: '' },
-  ])
-  assert.deepEqual(parseItemsText('  \n\n'), [])
-  bad(() => parseItemsText('a | b | c | d | e'), /Item line 1 has more than four parts/)
-  bad(() => parseItemsText('\n| nur Betrag'), /Item line 2 needs a description/)
-})
