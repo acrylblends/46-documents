@@ -9,7 +9,7 @@ metadata:
   category: office-automation
   description: "Documents that make real files on request: turn a title and structured text into a PDF and/or Word (.docx) letter, offer, invoice draft or meeting notes, with every change kept as a new version. Other boxes, the box agent and a voice agent call its operations and get a file reference; a person lists, searches, previews, edits, downloads and deletes them in a small page that works on a phone. Czech, German and Russian letters render right in both file types; invoice drafts are always marked DRAFT and no amounts or tax are calculated."
   license: MIT
-  visibility: private # `npm run save` never pushes a private app to a public remote
+  visibility: public
 spec:
   runtime: cordis
   # What other boxes, the platform's broker and the box agent call through the WebBoxes broker or the kit (the frame serves the app under /app, so the paths start with /app). The answer is a document and its file references, never the file bytes.

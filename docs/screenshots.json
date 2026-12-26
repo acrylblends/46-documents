@@ -1,0 +1,28 @@
+{
+  "screens": [
+    {
+      "file": "images/page-list-desktop.png",
+      "caption": "The list of documents with search, kind and format"
+    },
+    {
+      "file": "images/page-detail-offer-desktop.png",
+      "caption": "A German offer with its items, ready to download as PDF or Word"
+    },
+    {
+      "file": "images/page-edit-desktop.png",
+      "caption": "Editing a document; saving makes a new version"
+    },
+    {
+      "file": "images/offer-de-pdf.png",
+      "caption": "The PDF file of the offer"
+    },
+    {
+      "file": "images/offer-de-docx.png",
+      "caption": "The same offer as a Word file"
+    },
+    {
+      "file": "images/page-list-dark-desktop.png",
+      "caption": "The list in dark mode"
+    }
+  ]
+}
