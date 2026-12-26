@@ -1,6 +1,6 @@
 {
   "name": "documents",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "imports": {
@@ -31,7 +31,7 @@
     "@acryldev/app-context": "^0.2.5",
     "@acryldev/app-persistence": "0.1.8",
     "@acryldev/app-shell": "^0.4.0",
-    "@acryldev/blends": "^1.7.55",
+    "@acryldev/blends": "1.7.58",
     "@acryldev/blends-core": "0.6.4",
     "@acryldev/blends-frame": "^0.6.1",
     "@acryldev/brand-client": "^0.2.2",
