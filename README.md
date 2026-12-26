@@ -1,26 +1,130 @@
-# documents
+# Documents
 
-A Cordis app on Node, scaffolded by `acrylblends init`. TypeScript, run by Node with no build step. Every part is a
-Cordis plugin.
+A Blend that makes real files on request, so another box, the box's agent or a voice agent can say "write an offer for
+Mr. Novak and give me the PDF". It turns a title and structured text into a **PDF** and/or **Word (.docx)** letter, offer,
+invoice draft or meeting notes, keeps every change as a new version, and answers with a **file reference, never the file's
+bytes**. A person gets a small page to list, search, preview, edit, download and delete documents, at desktop and phone
+width.
+
+Built on the blank ACRYL template (Cordis plugins, Node 22.19+, no build step) and the WebBoxes kit
+`@acryldev/webboxes-kit` 0.2.1. No PDF, Word, ZIP or font library was added: the PDF writer, the DOCX writer and the
+TrueType reader are small files in `plugins/documents/`, and the one bundled font is DejaVu Sans
+(`plugins/documents/fonts/`, see `fonts/LICENSE_DEJAVU`).
+
+## Operations
+
+Declared in `blend.yaml` under `spec.offers.operations`, with typed JSON schemas and plain descriptions, and answered at
+`/operations/<name>` (the frame and a WebBoxes box mount the app under `/app`, so `/app/operations/<name>` too). Each
+answer is a document and its file references.
+
+| Operation | Access | Input | Answer |
+| --- | --- | --- | --- |
+| `documents.create` | write | `title`, `kind` (`letter`, `offer`, `invoice_draft`, `meeting_notes`), `format` (`pdf` default, `docx`, `both`), `text`; optional `recipient`, `sender`, `reference`, `date` (YYYY-MM-DD), `items` (`description`, `quantity`, `unit_price`, `amount`) | `id`, `version`, `is_draft`, `formats`, `files[]` (`format`, `filename`, `ref`, `mime`, `size`, `sha256`, `version`, `download_path`), `note` for invoice drafts |
+| `documents.list` | read | optional `query`, `limit` (1..100, default 50) | `total`, `documents[]` (id, title, kind, is_draft, version, formats, created_at, updated_at) |
+| `documents.read` | read | `id`, optional `version` | title, kind, parties, reference, date, text, items, files of that version, versions list |
+| `documents.update` | write | `id`, optional `expected_version` and any fields to change | the new `version`, `previous_version`, files; older versions and their files stay |
+| `documents.delete` | write | `id`, `confirm` | `{ deleted: true, id, title, versions }`; **needs `confirm: true`** after a person confirmed, otherwise nothing is deleted |
+
+**Text structure:** plain text, always treated as data. A line starting with `## ` is a heading, `- ` starts a bullet, a
+blank line starts a paragraph; other lines keep their line breaks. Markers are only recognized at the start of a line.
+
+**Invoice drafts:** `kind: "invoice_draft"` is always marked `DRAFT`: a red DRAFT badge at the top of the PDF (and in
+the running header of later pages), a large red DRAFT line at the top of the DOCX, `INVOICE DRAFT` as the kind, and the
+note `DRAFT - not a tax document. Review all amounts and tax before sending.` in the footer of every PDF page and the end
+of the DOCX. No amounts, sums or tax are ever calculated or invented: the item strings are printed exactly as given.
+
+**File references:** in a WebBoxes box (`WEBBOXES_FILES_URL`, `WEBBOXES_BOX_TOKEN`, `WEBBOX_ID` set) each file is put in
+the project's shared files before the document is saved, through the platform's three steps (upload ticket, PUT to the
+signed URL, commit with the ticket and SHA-256), and `ref` is the shared file reference `file:<id>`. Outside a box (a
+laptop, the local kit) `ref` is `document:<id>@<version>:<format>` and `download_path` serves the bytes from the
+Documents box. A file already put in the project's shared files stays there when the document is deleted.
+
+## The page
+
+- `/` list with search (title, text, parties, reference, items; case and accents ignored), kind and format pills, draft
+  marked in red, updated time; works on a phone (390 px) in light and dark mode.
+- `/documents/<id>` preview that reads like the file (headings, bullets, items table, DRAFT stamp and note), buttons for
+  Edit, Download PDF / DOCX, Delete, and the list of versions (older versions can be viewed and downloaded).
+- `/new` and `/documents/<id>/edit`: title, kind, format, reference, date, recipient, sender, text and items (one per
+  line, `Description | Quantity | Unit price | Amount`). Saving an edit makes a new version and keeps the old one.
+- `/documents/<id>/delete` confirmation page; `/documents/<id>/files/<format>?version=N` download.
+
+Writes on the page ask the platform `kit.permissions.may(request, 'box.edit')`; outside a box the one local user may do
+everything. Form posts are CSRF-checked against the request's origin.
+
+## Quality and safety
+
+- **Input limits:** title 200, text 20,000 characters and 1,000 lines, recipient/sender 600, reference 120, date as a
+  real `YYYY-MM-DD`, items 50 (description 300, other cells 40), list query 100, HTTP body 64,000 bytes. Broken or huge
+  input is refused in plain sentences before anything is saved (`{ "error": code, "message": sentence }`, 4xx).
+- **Escaping:** text from another box is data. HTML pages escape every value (title, text, parties, items, search query,
+  form values); DOCX XML escapes `& < > " '`; PDF draws text as glyphs of the embedded font and never interprets markup.
+- **Safe file names:** `<title slug>-<6 hex of id>.<ext>` with `[a-z0-9-]` only (German umlauts and ß transliterate to
+  `ae/oe/ue/ss`, Czech strips diacritics, Russian transliterates, `../../etc/passwd` becomes `etc-passwd-<id>.pdf`).
+  Stored files live at `files/<id>/v<version>.<format>` under the app's home, never under a user-supplied path.
+- **Calls in a box:** the kit's `handle` verifies the broker's signed call (`webboxes-signature`, timestamp, call id,
+  replay window) at `/operations/<name>` and `/app/operations/<name>` and answers any refused call with one generic 401.
+  The box agent's loopback call and a matching `DOCUMENTS_OPERATIONS_TOKEN` work outside the broker; nothing else runs an
+  operation. A page write needs edit permission from the platform.
+- **No network at run time** for making or reading documents: the font, PDF and DOCX writers are local; only the
+  optional shared-files upload in a WebBoxes box talks to the platform address the box is given.
+- **Concurrency:** mutations are serialized in the service; `expected_version` turns a stale update into a 409 conflict.
+
+## Run and test locally
 
 ```sh
 npm install
-npm run dev        # prints its URL; data lives in ~/.acryl/apps/<id>/data/
-npm test
-npm run check      # type-check
+npm test            # 54 tests: model, PDF, DOCX, service, shared files, operations, page, two boxes, rule broker
+npm run check       # tsc --noEmit
+npm start           # prints its URL; data in ACRYLBLENDS_HOME (or ~/.acryl/apps/<id>/data)
 ```
 
-- `src/main.ts` chooses where the app lives (the `@acryldev/instance` package) and starts it.
-- `blend.yaml` is the app as data: which plugins it mounts, in what order, with what config and parameters. Switch
-  one off with `disabled: true`. `npm run lock` writes `blend.lock.json`: the manifest's digest and a digest of
-  every plugin folder, so a diff of the lock shows what changed.
-- `src/app.ts` holds the registry of plugins the code provides, and mounts the manifest's rows.
-- `src/routes.ts` is your own plugin: it builds an `App` (`import { App } from './plugins/router/src/index.ts'`) and mounts it with `ctx.router.route(prefix, app)`. Routes added to the app after it is mounted are not served. A page mounted at `/x` answers `/x`, not `/x/` (trailing slashes are strict). The router API is documented at https://acrylblends.github.io/docs/framework/the-acryl-framework and in `docs/framework` of the acrylblends repository.
-- `plugins/` holds the plugins copied from the ACRYLBLENDS library. They are yours now; edit them freely.
-  Add more with `acrylblends add <plugin>`.
+For a local run without touching the real home:
 
-`npm run save -- "message"` commits the app with git (and pushes when it has a remote). It refuses a file that looks like
-it holds a secret, and refuses to push a private app (anything but `visibility: public` in `blend.yaml`) to a public
-remote.
+```sh
+HOME=/tmp/documents-home ACRYLBLENDS_HOME=/tmp/documents-data ACRYL_DOOR=off ACRYLBLENDS_PORT=4321 \
+  DOCUMENTS_OPERATIONS_TOKEN=local-token npm start
+curl -X POST http://127.0.0.1:4321/operations/documents.create \
+  -H 'authorization: Bearer local-token' -H 'content-type: application/json' \
+  -d '{"title":"Angebot für Herrn Novák","kind":"offer","format":"pdf","text":"Sehr geehrter Herr Novák,\n\n## Leistungen\n- Beratung"}'
+```
 
-Set `ACRYLBLENDS_HOME` to keep data elsewhere, and `ACRYLBLENDS_PORT` to choose the first port tried.
+Tests cover each operation; broken and huge input; Czech, German and Russian letters; the page (search, create, edit
+keeping versions, download, delete confirmation, permissions, CSRF, HTML escaping); the shared-files HTTP client against
+a local stand-in; a second box calling through the kit's local provider; and a second box calling through a **rule** in
+a local stand-in broker that checks the rule, signs the forward call and reports the box's refusal or answer.
+
+## Evidence pictures (`docs/images/`)
+
+Made through the running app on a throwaway home, opened with poppler (PDF), LibreOffice (DOCX), macOS `textutil`
+(DOCX text) and headless Chrome (pages); text output was checked for the right accented characters.
+
+| PDF | Word (.docx) |
+| --- | --- |
+| ![German offer PDF](docs/images/offer-de-pdf.png) | ![German offer DOCX](docs/images/offer-de-docx.png) |
+| ![Czech letter PDF](docs/images/letter-cs-pdf.png) | ![Czech letter DOCX](docs/images/letter-cs-docx.png) |
+| ![Russian invoice draft PDF](docs/images/invoice-ru-draft-pdf.png) | ![Russian invoice draft DOCX](docs/images/invoice-ru-draft-docx.png) |
+
+Multi-page PDF (page 2, running header) and the page:
+
+![Multi-page offer page 2](docs/images/multi-page-offer-page-2.png)
+
+![List desktop](docs/images/page-list-desktop.png)
+![List phone](docs/images/page-list-phone.png)
+![Detail desktop](docs/images/page-detail-offer-desktop.png)
+![Detail phone](docs/images/page-detail-offer-phone.png)
+![Invoice draft detail](docs/images/page-detail-invoice-draft-desktop.png)
+![Edit desktop](docs/images/page-edit-desktop.png)
+![Edit phone](docs/images/page-edit-phone.png)
+![Delete confirmation](docs/images/page-delete-desktop.png)
+![New document](docs/images/page-new-desktop.png)
+![Search](docs/images/page-search-desktop.png)
+![Dark mode](docs/images/page-list-dark-desktop.png)
+
+## Layout
+
+- `blend.yaml`: metadata, `spec.offers.operations` (schemas and descriptions), rows including `documents`.
+- `plugins/documents/`: `model.ts` (validation, text structure, slugs), `pdf.ts` + `font.ts` + `fonts/`, `docx.ts`,
+  `shared-files.ts`, `service.ts`, `operations.ts`, `ui.ts`, `kit.ts`, `index.ts`.
+- `src/routes.ts`: health route only; every page and operation belongs to the plugin.
+- `test/`: the tests described above. `docs/framework/`: the framework docs copied by the template.

@@ -4,11 +4,199 @@ apiVersion: blends.acryl.dev/v1alpha1
 kind: Blueprint
 metadata:
   id: acrylblends.documents
-  name: documents
+  name: "Documents"
   version: 0.1.0
+  category: office-automation
+  description: "Documents that make real files on request: turn a title and structured text into a PDF and/or Word (.docx) letter, offer, invoice draft or meeting notes, with every change kept as a new version. Other boxes, the box agent and a voice agent call its operations and get a file reference; a person lists, searches, previews, edits, downloads and deletes them in a small page that works on a phone. Czech, German and Russian letters render right in both file types; invoice drafts are always marked DRAFT and no amounts or tax are calculated."
+  license: MIT
   visibility: private # `npm run save` never pushes a private app to a public remote
 spec:
   runtime: cordis
+  # What other boxes, the platform's broker and the box agent call through the WebBoxes broker or the kit (the frame serves the app under /app, so the paths start with /app). The answer is a document and its file references, never the file bytes.
+  offers:
+    operations:
+      - name: documents.create
+        access: write
+        description: "Create a document (letter, offer, invoice draft or meeting notes) from a title and structured text, as a PDF and/or Word (.docx) file. Returns the document and its file references, never the file bytes. '## ' starts a heading, '- ' a bullet, a blank line a paragraph. An invoice draft is always marked DRAFT; no amounts or tax are calculated."
+        path: /app/operations/documents.create
+        input:
+          type: object
+          additionalProperties: false
+          required: [title, kind, text]
+          properties:
+            title: { type: string, minLength: 1, maxLength: 200, description: "The title, shown at the top and in the list." }
+            kind: { type: string, enum: [letter, offer, invoice_draft, meeting_notes], description: "letter, offer, invoice_draft or meeting_notes. An invoice_draft is always marked DRAFT." }
+            format: { type: string, enum: [pdf, docx, both], description: "pdf (default), docx, or both." }
+            text: { type: string, minLength: 1, maxLength: 20000, description: "The body as plain text: '## ' starts a heading, '- ' a bullet, a blank line a paragraph. Treated as data, never HTML or a template." }
+            recipient: { type: string, maxLength: 600, description: "Optional recipient name and address, one line each." }
+            sender: { type: string, maxLength: 600, description: "Optional sender name and address, one line each." }
+            reference: { type: string, maxLength: 120, description: "Optional one-line reference, for example Offer 2026-17." }
+            date: { type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Optional date as YYYY-MM-DD; printed as given." }
+            items:
+              type: array
+              maxItems: 50
+              description: "Optional line items for an offer or invoice draft; printed as text, never added up."
+              items:
+                type: object
+                additionalProperties: false
+                required: [description]
+                properties:
+                  description: { type: string, minLength: 1, maxLength: 300 }
+                  quantity: { type: string, maxLength: 40 }
+                  unit_price: { type: string, maxLength: 40 }
+                  amount: { type: string, maxLength: 40 }
+        output:
+          type: object
+          required: [id, title, kind, is_draft, version, created_at, updated_at, formats, files]
+          properties:
+            id: { type: string }
+            title: { type: string }
+            kind: { type: string, enum: [letter, offer, invoice_draft, meeting_notes] }
+            is_draft: { type: boolean }
+            version: { type: integer }
+            created_at: { type: string }
+            updated_at: { type: string }
+            formats: { type: array, items: { type: string, enum: [pdf, docx] } }
+            files:
+              type: array
+              items:
+                type: object
+                required: [format, filename, ref, mime, size, sha256, version, download_path]
+                properties:
+                  format: { type: string, enum: [pdf, docx] }
+                  filename: { type: string }
+                  ref: { type: string, description: "A WebBoxes shared file reference (file:<id>) in a box; otherwise document:<id>@<version>:<format>." }
+                  mime: { type: string }
+                  size: { type: integer }
+                  sha256: { type: string }
+                  version: { type: integer }
+                  download_path: { type: string }
+            note: { type: string }
+      - name: documents.list
+        access: read
+        description: "List documents, newest change first, with an optional search word found in the title, text, parties, reference or items. Returns each document's id, title, kind, version and formats; never file bytes."
+        path: /app/operations/documents.list
+        input:
+          type: object
+          additionalProperties: false
+          properties:
+            query: { type: string, maxLength: 100, description: "Optional words to search for; every word must appear." }
+            limit: { type: integer, minimum: 1, maximum: 100, description: "How many to return (default 50)." }
+        output:
+          type: object
+          required: [total, documents]
+          properties:
+            total: { type: integer }
+            documents:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string }
+                  title: { type: string }
+                  kind: { type: string }
+                  is_draft: { type: boolean }
+                  version: { type: integer }
+                  formats: { type: array, items: { type: string } }
+                  created_at: { type: string }
+                  updated_at: { type: string }
+            message: { type: string }
+      - name: documents.read
+        access: read
+        description: "Read one document by id: title, kind, recipient, sender, reference, date, structured text, items and file references for the current version or a given version. Returns no file bytes."
+        path: /app/operations/documents.read
+        input:
+          type: object
+          additionalProperties: false
+          required: [id]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 64, description: "The document id, for example doc_ab12cd34ef56." }
+            version: { type: integer, minimum: 1, maximum: 1000, description: "Optional older version to read; default the current one." }
+        output:
+          type: object
+          required: [id, title, kind, version, current_version, text, files]
+          properties:
+            id: { type: string }
+            title: { type: string }
+            kind: { type: string }
+            is_draft: { type: boolean }
+            version: { type: integer }
+            current_version: { type: integer }
+            created_at: { type: string }
+            updated_at: { type: string }
+            recipient: { type: string }
+            sender: { type: string }
+            reference: { type: string }
+            date: { type: string }
+            text: { type: string }
+            items: { type: array, items: { type: object } }
+            files: { type: array, items: { type: object } }
+            versions: { type: array, items: { type: object } }
+      - name: documents.update
+        access: write
+        description: "Change a document by id: give only the fields that change (title, kind, format, text, recipient, sender, reference, date, items). Saves a new version and keeps every older version; returns the new version and its file references."
+        path: /app/operations/documents.update
+        input:
+          type: object
+          additionalProperties: false
+          required: [id]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 64, description: "The document id." }
+            expected_version: { type: integer, minimum: 1, maximum: 1000, description: "Optional: the version the change is based on; refused if the document moved on." }
+            title: { type: string, minLength: 1, maxLength: 200 }
+            kind: { type: string, enum: [letter, offer, invoice_draft, meeting_notes] }
+            format: { type: string, enum: [pdf, docx, both] }
+            text: { type: string, minLength: 1, maxLength: 20000 }
+            recipient: { type: string, maxLength: 600 }
+            sender: { type: string, maxLength: 600 }
+            reference: { type: string, maxLength: 120 }
+            date: { type: string, maxLength: 20, description: "A date as YYYY-MM-DD, or empty to remove it." }
+            items:
+              type: array
+              maxItems: 50
+              items:
+                type: object
+                additionalProperties: false
+                required: [description]
+                properties:
+                  description: { type: string, minLength: 1, maxLength: 300 }
+                  quantity: { type: string, maxLength: 40 }
+                  unit_price: { type: string, maxLength: 40 }
+                  amount: { type: string, maxLength: 40 }
+        output:
+          type: object
+          required: [id, title, kind, is_draft, version, created_at, updated_at, formats, files]
+          properties:
+            id: { type: string }
+            title: { type: string }
+            kind: { type: string }
+            is_draft: { type: boolean }
+            version: { type: integer }
+            previous_version: { type: integer }
+            created_at: { type: string }
+            updated_at: { type: string }
+            formats: { type: array, items: { type: string } }
+            files: { type: array, items: { type: object } }
+            note: { type: string }
+      - name: documents.delete
+        access: write
+        description: "Delete a document and all its versions. This is a change that needs confirmation: call with confirm: true only after the person confirmed. Without confirm: true nothing is deleted."
+        path: /app/operations/documents.delete
+        input:
+          type: object
+          additionalProperties: false
+          required: [id]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 64, description: "The document id." }
+            confirm: { type: boolean, description: "Must be true; only after the person confirmed the delete." }
+        output:
+          type: object
+          required: [deleted, id, title, versions]
+          properties:
+            deleted: { type: boolean }
+            id: { type: string }
+            title: { type: string }
+            versions: { type: integer }
   parameters:
     # The address the server listens on.
     hostname: { type: string, default: 127.0.0.1 }
@@ -18,8 +206,12 @@ spec:
     # The home page's widgets: a feature plugin puts its UI on the home page with ctx.home.widget, and it leaves with the plugin.
     - id: home
       name: home
+    # The app's health route.
     - id: routes
       name: routes
+    # Documents: the page at / (list, search, preview, edit, download, delete) and the operations at /operations/<name>.
+    - id: documents
+      name: documents
     # A feature is a plugin: its folder plugins/<name>/ plus a row of its own above this one (`- id: notes` / `name: notes`), which Settings > Plugins
     # switches with `disabled: true`. This row starts the folders that have no row yet (a live install with `.acryl/bin/acryl plugin add`); a folder with
     # a row is never started twice. Read-only when NODE_ENV=production.

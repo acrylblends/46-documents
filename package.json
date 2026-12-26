@@ -28,33 +28,37 @@
     "precheck": "node scripts/check-node.cjs"
   },
   "dependencies": {
-    "@acryldev/app-persistence": "0.1.8",
-    "@acryldev/blends": "^1.7.45",
-    "@acryldev/blends-core": "0.6.4",
-    "@acryldev/desktop-shell": "0.2.1",
-    "@acryldev/instance": "0.2.1",
-    "@acryldev/plugin-hub-core": "0.2.6",
-    "@deepseek-ai/cordis": "4.0.5",
-    "@deepseek-ai/schemastery": "3.18.4",
-    "typescript": "6.0.3",
-    "yaml": "2.9.0",
     "@acryldev/app-context": "^0.2.5",
-    "@acryldev/app-shell": "^0.2.2",
-    "@acryldev/blends-frame": "^0.2.23",
+    "@acryldev/app-persistence": "0.1.8",
+    "@acryldev/app-shell": "^0.4.0",
+    "@acryldev/blends": "^1.7.55",
+    "@acryldev/blends-core": "0.6.4",
+    "@acryldev/blends-frame": "^0.6.1",
     "@acryldev/brand-client": "^0.2.2",
-    "@acryldev/plugin-admin": "^0.2.3",
+    "@acryldev/cloud-sessions": "^0.1.1",
+    "@acryldev/desktop-shell": "0.2.3",
+    "@acryldev/instance": "0.2.1",
+    "@acryldev/plugin-admin": "^0.4.0",
+    "@acryldev/plugin-hub-core": "0.2.6",
     "@acryldev/settings": "^0.2.2",
-    "@acryldev/sign-in": "^0.2.5",
-    "@acryldev/support": "^0.2.3",
+    "@acryldev/sign-in": "^0.4.0",
+    "@acryldev/support": "^0.4.0",
     "@acryldev/system-prompt": "^0.3.1",
+    "@acryldev/ui": "^0.6.0",
     "@acryldev/versions": "^0.2.2",
     "@acryldev/web": "^0.3.2",
+    "@acryldev/webboxes-kit": "0.2.1",
+    "@deepseek-ai/cordis": "4.0.5",
     "@deepseek-ai/cordis-plugin-loader": "~1.0.6",
     "@deepseek-ai/dsh-app-boot": "0.2.0-rc.2",
     "@deepseek-ai/dsh-base": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.2.0-rc.2",
     "@deepseek-ai/dsh-web-app": "0.2.0-rc.2",
+    "@deepseek-ai/schemastery": "3.18.4",
     "js-yaml": "^4.2.0",
-    "skill-mcp-manager": "^1.3.1"
+    "skill-mcp-manager": "^1.3.3",
+    "typescript": "6.0.3",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
@@ -74,5 +78,11 @@
     "@deepseek-ai/libreoffice-kit-wasm": "npm:@acryldev/absent@1.0.1",
     "@deepseek-ai/libreoffice-kit-win32-arm64": "npm:@acryldev/absent@1.0.1",
     "@deepseek-ai/libreoffice-kit-win32-x64": "npm:@acryldev/absent@1.0.1"
-  }
+  },
+  "description": "Documents Blend: make real PDF and Word (.docx) files on request for other boxes and agents, with versions, a clear page and safe sharing.",
+  "keywords": [
+    "acrylblends-blend",
+    "acrylblends-category-productivity",
+    "acrylblends-subcategory-documents"
+  ]
 }

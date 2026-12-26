@@ -1,0 +1,579 @@
+/**
+ * A small PDF 1.4 writer for text documents: A4 pages, DejaVu Sans embedded as a Type 0 font with Identity-H and a
+ * ToUnicode map (so the Czech, German and Russian letters show and copy out as the right characters), word wrapping,
+ * bullets, headings and an items table. No dependency, no network: zlib for the streams is Node's own.
+ */
+import { deflateSync } from 'node:zlib'
+import { DocumentError } from './errors.ts'
+import { loadPdfFont, type TrueTypeFont } from './font.ts'
+import {
+  DRAFT_NOTE,
+  DRAFT_TITLE,
+  KIND_LABELS,
+  parseText,
+  type DocumentContent,
+} from './model.ts'
+
+const PAGE_W = 595.28
+const PAGE_H = 841.89
+const MARGIN_X = 56
+const MARGIN_TOP = 54
+/** Where the flowing content must stop (top-based y); below it sit the footer rule and the page number. */
+const CONTENT_BOTTOM = PAGE_H - 72
+
+type Rgb = readonly [number, number, number]
+
+const COLOR = {
+  ink: [0.08, 0.09, 0.11] as Rgb,
+  muted: [0.40, 0.42, 0.46] as Rgb,
+  faint: [0.72, 0.73, 0.76] as Rgb,
+  danger: [0.72, 0.13, 0.13] as Rgb,
+  white: [1, 1, 1] as Rgb,
+}
+
+const num = (value: number): string => (Number.isInteger(value) ? String(value) : value.toFixed(2))
+const rgb = (color: Rgb): string => `${color[0].toFixed(3)} ${color[1].toFixed(3)} ${color[2].toFixed(3)} rg`
+
+interface PdfLayoutPage {
+  ops: string[]
+  texts: string[]
+}
+
+class GlyphEncoder {
+  readonly font: TrueTypeFont
+  private readonly used = new Map<number, number>()
+
+  constructor(font: TrueTypeFont) {
+    this.font = font
+  }
+
+  private glyphs(text: string): number[] {
+    const glyphs: number[] = []
+    for (const char of text) {
+      const codePoint = char.codePointAt(0) ?? 0
+      let glyph = this.font.glyphOf(codePoint)
+      if (glyph === 0) glyph = this.font.glyphOf(0x3f)
+      if (glyph !== 0 && !this.used.has(glyph)) this.used.set(glyph, codePoint)
+      glyphs.push(glyph)
+    }
+    return glyphs
+  }
+
+  encode(text: string): string {
+    return this.glyphs(text)
+      .map((glyph) => glyph.toString(16).padStart(4, '0'))
+      .join('')
+  }
+
+  width(text: string, size: number): number {
+    let units = 0
+    for (const char of text) {
+      let glyph = this.font.glyphOf(char.codePointAt(0) ?? 0)
+      if (glyph === 0) glyph = this.font.glyphOf(0x3f)
+      units += this.font.advance(glyph)
+    }
+    return (units / this.font.unitsPerEm) * size
+  }
+
+  usedGlyphs(): Array<{ gid: number; cp: number; width: number }> {
+    return [...this.used.entries()]
+      .map(([gid, cp]) => ({ gid, cp, width: Math.round((this.font.advance(gid) / this.font.unitsPerEm) * 1000) }))
+      .sort((left, right) => left.gid - right.gid)
+  }
+}
+
+function wrapText(text: string, size: number, maxWidth: number, enc: GlyphEncoder): string[] {
+  const words = text.split(/ +/).filter((word) => word !== '')
+  if (words.length === 0) return ['']
+  const fits = (value: string): boolean => enc.width(value, size) <= maxWidth
+  const lines: string[] = []
+  let current = ''
+  for (const word of words) {
+    if (current !== '' && fits(`${current} ${word}`)) {
+      current = `${current} ${word}`
+      continue
+    }
+    if (current !== '') {
+      lines.push(current)
+      current = ''
+    }
+    if (fits(word)) {
+      current = word
+      continue
+    }
+    // A single word wider than the line breaks between its characters (no text is ever dropped).
+    let chunk = ''
+    for (const char of word) {
+      if (chunk !== '' && !fits(chunk + char)) {
+        lines.push(chunk)
+        chunk = char
+      } else {
+        chunk += char
+      }
+    }
+    current = chunk
+  }
+  if (current !== '' || lines.length === 0) lines.push(current)
+  return lines
+}
+
+function fitText(text: string, size: number, maxWidth: number, enc: GlyphEncoder): string {
+  if (enc.width(text, size) <= maxWidth) return text
+  let cut = text
+  while (cut.length > 0 && enc.width(`${cut}...`, size) > maxWidth) cut = cut.slice(0, -1)
+  return `${cut.trimEnd()}...`
+}
+
+interface TextStyle {
+  readonly color?: Rgb
+  readonly bold?: boolean
+  readonly align?: 'left' | 'right'
+  readonly rightX?: number
+}
+
+function drawText(
+  enc: GlyphEncoder,
+  page: PdfLayoutPage,
+  text: string,
+  x: number,
+  top: number,
+  size: number,
+  style: TextStyle = {},
+): number {
+  if (text === '') return 0
+  const width = enc.width(text, size)
+  const drawX = style.align === 'right' ? (style.rightX ?? x) - width : x
+  const baseline = PAGE_H - (top + size * 0.86)
+  const color = rgb(style.color ?? COLOR.ink)
+  const hex = enc.encode(text)
+  const prefix = `q ${color} BT`
+  const body = ` /F1 ${size.toFixed(2)} Tf 1 0 0 1 ${drawX.toFixed(2)} ${baseline.toFixed(2)} Tm <${hex}> Tj`
+  const op = style.bold === true
+    ? `q ${color} ${Math.max(0.25, size * 0.035).toFixed(2)} w BT 2 Tr /F1 ${size.toFixed(2)} Tf 1 0 0 1 ${drawX.toFixed(2)} ${baseline.toFixed(2)} Tm <${hex}> Tj 0 Tr ET Q`
+    : `${prefix}${body} ET Q`
+  page.ops.push(op)
+  page.texts.push(text)
+  return width
+}
+
+class LayoutBuilder {
+  readonly enc: GlyphEncoder
+  readonly pages: PdfLayoutPage[] = []
+  page: PdfLayoutPage
+  y = MARGIN_TOP
+  /** Drawn at the top of every page after the first; the starting y for the content is set by it. */
+  continuation: ((builder: LayoutBuilder) => void) | undefined
+
+  constructor(enc: GlyphEncoder) {
+    this.enc = enc
+    this.page = { ops: [], texts: [] }
+    this.pages.push(this.page)
+  }
+
+  addPage(): void {
+    this.page = { ops: [], texts: [] }
+    this.pages.push(this.page)
+    this.y = MARGIN_TOP
+    if (this.pages.length > 1 && this.continuation !== undefined) this.continuation(this)
+  }
+
+  ensure(height: number): void {
+    if (this.y + height > CONTENT_BOTTOM) this.addPage()
+  }
+
+  draw(text: string, x: number, top: number, size: number, style: TextStyle = {}): number {
+    return drawText(this.enc, this.page, text, x, top, size, style)
+  }
+
+  rule(yTop: number, color: Rgb = COLOR.faint, width = 0.6): void {
+    const y = PAGE_H - yTop
+    this.page.ops.push(`q ${rgb(color)} ${width} w ${MARGIN_X.toFixed(2)} ${y.toFixed(2)} m ${(PAGE_W - MARGIN_X).toFixed(2)} ${y.toFixed(2)} l S Q`)
+  }
+
+  /** Writes wrapped text from the current y downwards, breaking pages line by line. */
+  write(
+    text: string,
+    options: { x?: number; width?: number; size: number; lineHeight: number; bold?: boolean; color?: Rgb; align?: 'left' | 'right' },
+  ): void {
+    const x = options.x ?? MARGIN_X
+    const width = options.width ?? PAGE_W - MARGIN_X * 2
+    const lines = wrapText(text, options.size, width, this.enc)
+    for (const line of lines) {
+      this.ensure(options.lineHeight)
+      if (options.align === 'right') {
+        this.draw(line, x, this.y, options.size, { color: options.color, bold: options.bold, align: 'right', rightX: x + width })
+      } else {
+        this.draw(line, x, this.y, options.size, { color: options.color, bold: options.bold })
+      }
+      this.y += options.lineHeight
+    }
+  }
+}
+
+interface Column {
+  readonly key: 'description' | 'quantity' | 'unitPrice' | 'amount'
+  readonly label: string
+  readonly width: number
+  readonly align: 'left' | 'right'
+}
+
+function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuilder {
+  const b = new LayoutBuilder(enc)
+  const draft = content.kind === 'invoice_draft'
+  const contentWidth = PAGE_W - MARGIN_X * 2
+
+  // Every page after the first carries a running header: the kind (and the DRAFT badge on a draft), or the title.
+  b.continuation = (builder) => {
+    builder.draw(KIND_LABELS[content.kind], MARGIN_X, builder.y + 2, 8.3, { bold: true, color: COLOR.muted })
+    if (draft) {
+      const labelWidth = builder.enc.width(DRAFT_TITLE, 10)
+      const badgeWidth = labelWidth + 16
+      const badgeX = PAGE_W - MARGIN_X - badgeWidth
+      const badgeTop = builder.y - 2
+      const badgeHeight = 18
+      builder.page.ops.push(
+        `q ${rgb(COLOR.danger)} ${badgeX.toFixed(2)} ${(PAGE_H - badgeTop - badgeHeight).toFixed(2)} ${badgeWidth.toFixed(2)} ${badgeHeight.toFixed(2)} re f Q`,
+      )
+      builder.draw(DRAFT_TITLE, badgeX + 8, badgeTop + 2.8, 10, { color: COLOR.white, bold: true })
+    } else {
+      const title = fitText(content.title, 8.5, contentWidth - 180, builder.enc)
+      builder.draw(title, MARGIN_X, builder.y + 1.5, 8.5, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
+    }
+    builder.rule(builder.y + 19, COLOR.faint, 0.5)
+    builder.y = MARGIN_TOP + 28
+  }
+
+  // Top row: the kind at the left, a red DRAFT badge at the right of every invoice draft.
+  b.draw(KIND_LABELS[content.kind], MARGIN_X, b.y + 3, 8.5, { bold: true, color: COLOR.muted })
+  if (draft) {
+    const labelWidth = enc.width(DRAFT_TITLE, 12)
+    const badgeWidth = labelWidth + 20
+    const badgeX = PAGE_W - MARGIN_X - badgeWidth
+    const badgeTop = b.y - 2
+    const badgeHeight = 21
+    b.page.ops.push(
+      `q ${rgb(COLOR.danger)} ${badgeX.toFixed(2)} ${(PAGE_H - badgeTop - badgeHeight).toFixed(2)} ${badgeWidth.toFixed(2)} ${badgeHeight.toFixed(2)} re f Q`,
+    )
+    b.draw(DRAFT_TITLE, badgeX + 10, badgeTop + 3.2, 12, { color: COLOR.white, bold: true })
+  }
+  b.y += 26
+
+  b.write(content.title, { size: 20, lineHeight: 25, bold: true })
+  b.y += 6
+
+  if (content.reference !== '') b.write(`Reference: ${content.reference}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted })
+  if (content.date !== '') b.write(`Date: ${content.date}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted, align: 'right' })
+  if (content.reference !== '' || content.date !== '') b.y += 8
+
+  if (content.recipient !== '') {
+    for (const line of content.recipient.split('\n')) b.write(line, { size: 10.5, lineHeight: 15 })
+    b.y += 8
+  }
+  if (content.sender !== '') {
+    for (const line of content.sender.split('\n')) b.write(line, { size: 9, lineHeight: 13, color: COLOR.muted })
+    b.y += 8
+  }
+
+  b.ensure(18)
+  b.rule(b.y + 4)
+  b.y += 18
+
+  for (const block of parseText(content.text)) {
+    if (block.type === 'heading') {
+      b.y += 6
+      b.ensure(18 + 15)
+      b.write(block.text, { size: 12.5, lineHeight: 18, bold: true })
+      b.y += 2
+    } else if (block.type === 'paragraph') {
+      for (const line of block.lines) b.write(line, { size: 10.5, lineHeight: 15.2 })
+      b.y += 7
+    } else {
+      const indent = 14
+      for (const item of block.items) {
+        const lines = wrapText(item, 10.5, contentWidth - indent, enc)
+        for (const [index, line] of lines.entries()) {
+          b.ensure(15.2)
+          if (index === 0) b.draw('•', MARGIN_X, b.y, 10.5)
+          b.draw(line, MARGIN_X + indent, b.y, 10.5)
+          b.y += 15.2
+        }
+      }
+      b.y += 7
+    }
+  }
+
+  if (content.items.length > 0) {
+    b.y += 4
+    const columns: Column[] = [
+      { key: 'description', label: 'Description', width: contentWidth * 0.5, align: 'left' },
+      { key: 'quantity', label: 'Qty', width: contentWidth * 0.12, align: 'right' },
+      { key: 'unitPrice', label: 'Unit price', width: contentWidth * 0.19, align: 'right' },
+      { key: 'amount', label: 'Amount', width: contentWidth * 0.19, align: 'right' },
+    ]
+    const lefts: number[] = []
+    let cursor = MARGIN_X
+    for (const column of columns) {
+      lefts.push(cursor)
+      cursor += column.width
+    }
+    const drawHeader = (): void => {
+      for (const [index, column] of columns.entries()) {
+        const left = lefts[index] ?? MARGIN_X
+        if (column.align === 'right') {
+          b.draw(column.label, left + column.width - 2, b.y, 8.3, { bold: true, color: COLOR.muted, align: 'right', rightX: left + column.width - 2 })
+        } else {
+          b.draw(column.label, left, b.y, 8.3, { bold: true, color: COLOR.muted })
+        }
+      }
+      b.rule(b.y + 12, COLOR.faint, 0.5)
+      b.y += 17
+    }
+    b.ensure(18)
+    drawHeader()
+    for (const item of content.items) {
+      const cellLines = columns.map((column) => {
+        const value = item[column.key]
+        const available = column.width - (column.align === 'right' ? 6 : 8)
+        return value === '' ? [] : wrapText(value, 9.8, available, enc)
+      })
+      const lineHeight = 13.4
+      const rowHeight = Math.max(1, ...cellLines.map((lines) => lines.length)) * lineHeight + 6
+      if (b.y + rowHeight > CONTENT_BOTTOM) {
+        b.addPage()
+        drawHeader()
+      }
+      const rowTop = b.y
+      for (const [index, column] of columns.entries()) {
+        const left = lefts[index] ?? MARGIN_X
+        const lines = cellLines[index] ?? []
+        for (const [lineIndex, line] of lines.entries()) {
+          const lineTop = rowTop + lineIndex * lineHeight
+          if (column.align === 'right') {
+            b.draw(line, left + column.width - 4, lineTop, 9.8, { align: 'right', rightX: left + column.width - 4 })
+          } else {
+            b.draw(line, left, lineTop, 9.8)
+          }
+        }
+      }
+      b.y = rowTop + rowHeight
+      b.rule(b.y - 3, COLOR.faint, 0.4)
+    }
+    b.y += 8
+  }
+
+  // Footers on every page: the draft note (red) on invoice drafts, else the title; and the page number.
+  const total = b.pages.length
+  for (const [index, page] of b.pages.entries()) {
+    const ruleTop = PAGE_H - 46
+    page.ops.push(
+      `q ${rgb(COLOR.faint)} 0.5 w ${MARGIN_X.toFixed(2)} ${(PAGE_H - ruleTop).toFixed(2)} m ${(PAGE_W - MARGIN_X).toFixed(2)} ${(PAGE_H - ruleTop).toFixed(2)} l S Q`,
+    )
+    const textTop = ruleTop + 8
+    const pageLabel = `Page ${String(index + 1)} of ${String(total)}`
+    const leftWidth = contentWidth - enc.width(pageLabel, 8) - 16
+    if (draft) {
+      drawText(enc, page, fitText(DRAFT_NOTE, 8, leftWidth, enc), MARGIN_X, textTop, 8, { color: COLOR.danger })
+    } else {
+      drawText(enc, page, fitText(content.title, 8, leftWidth, enc), MARGIN_X, textTop, 8, { color: COLOR.muted })
+    }
+    drawText(enc, page, pageLabel, MARGIN_X, textTop, 8, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
+  }
+
+  return b
+}
+
+/** Every character the PDF will draw, checked against the embedded font. */
+export function assertPdfCovers(content: DocumentContent): void {
+  const font = loadPdfFont()
+  const strings: string[] = [
+    content.title,
+    content.recipient,
+    content.sender,
+    content.reference,
+    content.date,
+    content.text,
+    KIND_LABELS[content.kind],
+    DRAFT_NOTE,
+    'Reference: ',
+    'Date: ',
+    'Description',
+    'Qty',
+    'Unit price',
+    'Amount',
+    'Page 0123456789 of',
+    '•',
+  ]
+  for (const item of content.items) strings.push(item.description, item.quantity, item.unitPrice, item.amount)
+  const missing = new Set<number>()
+  for (const text of strings) {
+    for (const char of text) {
+      const codePoint = char.codePointAt(0) ?? 0
+      if (codePoint === 0x0a || codePoint === 0x0d) continue
+      if (font.glyphOf(codePoint) === 0) missing.add(codePoint)
+    }
+  }
+  if (missing.size > 0) {
+    const shown = [...missing].slice(0, 6).map((cp) => `"${String.fromCodePoint(cp)}" (U+${cp.toString(16).toUpperCase().padStart(4, '0')})`).join(', ')
+    throw new DocumentError(
+      'bad_input',
+      `The PDF font (DejaVu Sans) cannot draw these characters: ${shown}. Ask for format docx, or remove them.`,
+    )
+  }
+}
+
+/** The drawn text of each page, for tests and for checking what a document says. */
+export function pdfPageTexts(content: DocumentContent): string[][] {
+  assertPdfCovers(content)
+  const enc = new GlyphEncoder(loadPdfFont())
+  return layoutDocument(content, enc).pages.map((page) => page.texts)
+}
+
+function utf16BeHex(codePoint: number): string {
+  if (codePoint <= 0xffff) return codePoint.toString(16).padStart(4, '0').toUpperCase()
+  const value = codePoint - 0x10000
+  const high = 0xd800 + (value >> 10)
+  const low = 0xdc00 + (value & 0x3ff)
+  return high.toString(16).padStart(4, '0').toUpperCase() + low.toString(16).padStart(4, '0').toUpperCase()
+}
+
+function infoTitleHex(text: string): string {
+  let out = 'FEFF'
+  for (const char of text) out += utf16BeHex(char.codePointAt(0) ?? 0)
+  return out
+}
+
+function buildToUnicode(used: ReadonlyArray<{ gid: number; cp: number }>): string {
+  const lines = [
+    '/CIDInit /ProcSet findresource begin',
+    '12 dict begin',
+    'begincmap',
+    '/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def',
+    '/CMapName /Adobe-Identity-UCS def',
+    '/CMapType 2 def',
+    '1 begincodespacerange',
+    '<0000> <FFFF>',
+    'endcodespacerange',
+  ]
+  const sorted = [...used].sort((left, right) => left.gid - right.gid)
+  for (let at = 0; at < sorted.length; at += 100) {
+    const chunk = sorted.slice(at, at + 100)
+    lines.push(`${chunk.length} beginbfchar`)
+    for (const { gid, cp } of chunk) {
+      lines.push(`<${gid.toString(16).padStart(4, '0').toUpperCase()}> <${utf16BeHex(cp)}>`)
+    }
+    lines.push('endbfchar')
+  }
+  lines.push('endcmap', 'CMapName currentdict /CMap defineresource pop', 'end', 'end')
+  return `${lines.join('\n')}\n`
+}
+
+class PdfWriter {
+  private readonly next = { value: 1 }
+  private readonly objects = new Map<number, Buffer>()
+
+  reserve(): number {
+    const id = this.next.value
+    this.next.value += 1
+    return id
+  }
+
+  set(id: number, body: string | Buffer): void {
+    this.objects.set(id, typeof body === 'string' ? Buffer.from(body, 'latin1') : body)
+  }
+
+  add(body: string | Buffer): number {
+    const id = this.reserve()
+    this.set(id, body)
+    return id
+  }
+
+  addStream(dict: string, bytes: Buffer): number {
+    const id = this.reserve()
+    const head = Buffer.from(`<< ${dict} /Length ${bytes.length} >>\nstream\n`, 'latin1')
+    this.set(id, Buffer.concat([head, bytes, Buffer.from('\nendstream', 'latin1')]))
+    return id
+  }
+
+  finish(root: number, info: number): Buffer {
+    const chunks: Buffer[] = []
+    let offset = 0
+    const push = (chunk: Buffer): void => {
+      chunks.push(chunk)
+      offset += chunk.length
+    }
+    push(Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n', 'latin1'))
+    const size = this.next.value
+    const offsets: number[] = []
+    for (let id = 1; id < size; id += 1) {
+      const body = this.objects.get(id)
+      if (body === undefined) throw new Error(`PDF object ${String(id)} was never written.`)
+      offsets[id] = offset
+      push(Buffer.from(`${String(id)} 0 obj\n`, 'latin1'))
+      push(body)
+      push(Buffer.from('\nendobj\n', 'latin1'))
+    }
+    const xrefOffset = offset
+    let xref = `xref\n0 ${String(size)}\n0000000000 65535 f \n`
+    for (let id = 1; id < size; id += 1) {
+      xref += `${String(offsets[id] ?? 0).padStart(10, '0')} 00000 n \n`
+    }
+    push(Buffer.from(xref, 'latin1'))
+    push(Buffer.from(
+      `trailer\n<< /Size ${String(size)} /Root ${String(root)} 0 R /Info ${String(info)} 0 R >>\nstartxref\n${String(xrefOffset)}\n%%EOF\n`,
+      'latin1',
+    ))
+    return Buffer.concat(chunks)
+  }
+}
+
+/** Makes the PDF file for a document. Text is drawn as written; an invoice draft always carries DRAFT. */
+export function generatePdf(content: DocumentContent): Buffer {
+  assertPdfCovers(content)
+  const font = loadPdfFont()
+  const enc = new GlyphEncoder(font)
+  const layout = layoutDocument(content, enc)
+
+  const writer = new PdfWriter()
+  const catalog = writer.reserve()
+  const pages = writer.reserve()
+  const info = writer.reserve()
+  const type0 = writer.reserve()
+
+  const pageRefs: number[] = []
+  for (const page of layout.pages) {
+    const stream = deflateSync(Buffer.from(`${page.ops.join('\n')}\n`, 'latin1'))
+    const contentObject = writer.addStream('/Filter /FlateDecode', stream)
+    const pageObject = writer.add(
+      `<< /Type /Page /Parent ${String(pages)} 0 R /MediaBox [0 0 ${num(PAGE_W)} ${num(PAGE_H)}] /Resources << /Font << /F1 ${String(type0)} 0 R >> >> /Contents ${String(contentObject)} 0 R >>`,
+    )
+    pageRefs.push(pageObject)
+  }
+
+  writer.set(catalog, `<< /Type /Catalog /Pages ${String(pages)} 0 R >>`)
+  writer.set(pages, `<< /Type /Pages /Kids [${pageRefs.map((id) => `${String(id)} 0 R`).join(' ')}] /Count ${String(pageRefs.length)} >>`)
+  writer.set(info, `<< /Title <${infoTitleHex(content.title)}> /Producer (Documents Blend) /Creator (Documents Blend) >>`)
+
+  const scale = 1000 / font.unitsPerEm
+  const used = enc.usedGlyphs()
+  const widths = used.map((glyph) => `${String(glyph.gid)} [${String(glyph.width)}]`).join(' ')
+  const toUnicode = writer.addStream('/Filter /FlateDecode', deflateSync(Buffer.from(buildToUnicode(used), 'latin1')))
+  const descriptor = writer.reserve()
+  const cidFont = writer.reserve()
+  const fontFile = writer.addStream(`/Length1 ${String(font.bytes.length)} /Filter /FlateDecode`, deflateSync(font.bytes))
+
+  writer.set(
+    type0,
+    `<< /Type /Font /Subtype /Type0 /BaseFont /DejaVuSans /Encoding /Identity-H /DescendantFonts [${String(cidFont)} 0 R] /ToUnicode ${String(toUnicode)} 0 R >>`,
+  )
+  writer.set(
+    cidFont,
+    `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DejaVuSans /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${String(descriptor)} 0 R /DW 1000 /W [${widths}] /CIDToGIDMap /Identity >>`,
+  )
+  const bbox = font.bbox.map((value) => Math.round(value * scale)).join(' ')
+  writer.set(
+    descriptor,
+    `<< /Type /FontDescriptor /FontName /DejaVuSans /Flags 32 /FontBBox [${bbox}] /ItalicAngle 0 /Ascent ${String(Math.round(font.ascender * scale))} /Descent ${String(Math.round(font.descender * scale))} /CapHeight ${String(Math.round(font.capHeight * scale))} /StemV 80 /FontFile2 ${String(fontFile)} 0 R >>`,
+  )
+
+  return writer.finish(catalog, info)
+}
