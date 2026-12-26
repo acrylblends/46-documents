@@ -187,3 +187,24 @@ test('the items table goes where [items] stands, else before the first heading, 
   assert.ok(!none.includes('[items]'))
   assert.ok(!none.includes('<w:tbl>'))
 })
+
+test('reference on the left and date on the right share one Word paragraph with a right tab stop', () => {
+  const xml = xmlOf(generateDocx(content({ language: 'de', reference: 'ANG-2026-042', date: '2026-12-26' })))
+  const paragraphs = xml.split('<w:p>').filter((paragraph) => paragraph.includes('Referenz:') || paragraph.includes('Datum:'))
+  assert.equal(paragraphs.length, 1, 'one paragraph holds both')
+  const paragraph = paragraphs[0] ?? ''
+  assert.ok(paragraph.includes('<w:tabs><w:tab w:val="right" w:pos="9638"/></w:tabs>'))
+  assert.ok(paragraph.includes('Referenz: ANG-2026-042'))
+  assert.ok(paragraph.includes('<w:r><w:tab/></w:r>'))
+  assert.ok(paragraph.includes('Datum: 26.12.2026'))
+  assert.ok(paragraph.indexOf('Referenz: ANG-2026-042') < paragraph.indexOf('<w:r><w:tab/></w:r>'))
+  assert.ok(paragraph.indexOf('<w:r><w:tab/></w:r>') < paragraph.indexOf('Datum: 26.12.2026'))
+
+  const referenceOnly = xmlOf(generateDocx(content({ date: '' })))
+  assert.ok(referenceOnly.includes('Reference: ANG-2026-042'))
+  assert.ok(!referenceOnly.includes('Date:'))
+  const dateOnly = xmlOf(generateDocx(content({ reference: '' })))
+  assert.ok(dateOnly.includes('Date: 26 December 2026'))
+  assert.ok(!dateOnly.includes('Reference:'))
+  assert.match(dateOnly, /<w:jc w:val="right"\/><\/w:pPr><w:r><w:rPr>[\s\S]*?Date: 26 December 2026/)
+})

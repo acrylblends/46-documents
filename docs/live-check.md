@@ -24,6 +24,18 @@ DOCUMENTS_URL=http://127.0.0.1:4321 DOCUMENTS_TOKEN=<DOCUMENTS_OPERATIONS_TOKEN>
 Broker mode expects the `/app` prefix in `download_path` and shared-files references `file:<id>`; direct mode expects
 `/documents/...` and local references `document:<id>@<version>:<format>`.
 
+To check that documents survive a box restart, run it in two parts:
+
+```sh
+LIVE_CHECK_KEEP=1 WEBBOXES_TOKEN=<token> WEBBOXES_BOX=<box id> node scripts/live-check.mjs   # prints: LIVE_CHECK KEEP: document doc_... left at version 2
+# restart the box
+LIVE_CHECK_RESUME=doc_... WEBBOXES_TOKEN=<token> WEBBOXES_BOX=<box id> node scripts/live-check.mjs
+```
+
+The keep run stops after the update (no delete). The resume run reads the kept document (version 2, updated title and
+text, items, files; version 1 still readable with the original title and text), sees it in the list, then runs the two
+delete steps and ends with `LIVE CHECK RESUME PASSED`.
+
 ## What a box needs for the files to land in the project's shared files
 
 No extra permission or rule is needed for the box to write into its **own** files folder; it needs the three values the
@@ -96,7 +108,7 @@ Expected answer (HTTP 200 / MCP `structuredContent`):
       "filename": "angebot-fuer-herrn-novak-<stamp>-012345.pdf",
       "ref": "file:<uuid>",
       "mime": "application/pdf",
-      "size": 390000,
+      "size": 52000,
       "sha256": "<64 hex>",
       "version": 1,
       "download_path": "/app/documents/doc_0123456789ab/files/pdf?version=1"

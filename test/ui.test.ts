@@ -391,6 +391,9 @@ test('changing the language on the edit form changes the labels and date in the 
     for (const english of ['>DRAFT<', 'INVOICE DRAFT', 'Reference: ANG-2026-042', 'Date: 26 December 2026', '<th>Description</th>', 'not a tax document']) {
       assert.ok(!german.includes(english), `German preview has no ${english}`)
     }
+    // Reference on the left and date on the right are two items of one flex row (one line).
+    assert.ok(german.includes('<div class="meta"><p>Referenz: ANG-2026-042</p><p class="right">Datum: 26.12.2026</p></div>'))
+    assert.ok(german.includes('.paper .meta{color:#6b7280;font-size:.86rem;margin:0 0 14px;display:flex;justify-content:space-between'))
 
     const editHtml = await (await app.root.router.request(`/documents/${id}/edit`)).text()
     assert.match(editHtml, /<select name="language">.*<option value="de" selected>Deutsch<\/option>/)

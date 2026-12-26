@@ -127,6 +127,8 @@ function linesRuns(lines: readonly string[], style: RunStyle = {}): string {
 interface ParaStyle {
   style?: string
   border?: boolean
+  /** Position of a right-aligned tab stop in twips (the right margin for a reference and date on one line). */
+  rightTab?: number
   before?: number
   after?: number
   line?: number
@@ -140,6 +142,7 @@ function paragraph(runs: string, style: ParaStyle = {}): string {
   const parts: string[] = []
   if (style.style !== undefined) parts.push(`<w:pStyle w:val="${style.style}"/>`)
   if (style.border === true) parts.push('<w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="D9D9D9"/></w:pBdr>')
+  if (style.rightTab !== undefined) parts.push(`<w:tabs><w:tab w:val="right" w:pos="${style.rightTab}"/></w:tabs>`)
   if (style.before !== undefined || style.after !== undefined || style.line !== undefined) {
     const attributes: string[] = []
     if (style.before !== undefined) attributes.push(`w:before="${style.before}"`)
@@ -219,8 +222,17 @@ export function documentXml(content: DocumentContent): string {
   body.push(paragraph(run(labels.kind[content.kind], { bold: true, color: MUTED, size: SMALL }), { before: 0, after: 60 }))
   body.push(paragraph(run(content.title), { style: 'Title' }))
 
-  if (content.reference !== '') body.push(paragraph(run(`${labels.reference}: ${content.reference}`, { color: MUTED, size: 19 }), { before: 0, after: 20 }))
-  if (printedDate !== '') body.push(paragraph(run(`${labels.date}: ${printedDate}`, { color: MUTED, size: 19 }), { before: 0, after: 20 }))
+  // Reference on the left and date on the right, on one line (a right tab stop at the right margin).
+  if (content.reference !== '' && printedDate !== '') {
+    body.push(paragraph(
+      `${run(`${labels.reference}: ${content.reference}`, { color: MUTED, size: 19 })}<w:r><w:tab/></w:r>${run(`${labels.date}: ${printedDate}`, { color: MUTED, size: 19 })}`,
+      { before: 0, after: 20, rightTab: CONTENT_WIDTH },
+    ))
+  } else if (content.reference !== '') {
+    body.push(paragraph(run(`${labels.reference}: ${content.reference}`, { color: MUTED, size: 19 }), { before: 0, after: 20 }))
+  } else if (printedDate !== '') {
+    body.push(paragraph(run(`${labels.date}: ${printedDate}`, { color: MUTED, size: 19 }), { before: 0, after: 20, align: 'right' }))
+  }
 
   body.push(paragraph('', { border: true, before: 60, after: 200 }))
 

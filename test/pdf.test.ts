@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { inflateSync } from 'node:zlib'
 import { test } from 'node:test'
 import { DocumentError } from '../plugins/documents/errors.ts'
-import { loadPdfFont } from '../plugins/documents/font.ts'
+import { loadPdfBoldFont, loadPdfFont, parseTrueType } from '../plugins/documents/font.ts'
 import { labelsOf } from '../plugins/documents/i18n.ts'
 import type { DocumentContent } from '../plugins/documents/model.ts'
-import { generatePdf, pdfPageTexts } from '../plugins/documents/pdf.ts'
+import { generatePdf, pdfPageTexts, pdfPlacedText } from '../plugins/documents/pdf.ts'
 import { ACCENTS, sampleInput } from './support.ts'
 
 const content = (overrides: Partial<DocumentContent> = {}): DocumentContent => ({
@@ -51,33 +51,54 @@ test('the bundled font covers Czech, German and Russian letters and common signs
   assert.equal(font.glyphOf(0x4e2d), 0, 'an unsupported character has no glyph')
 })
 
-test('generatePdf makes a PDF 1.4 with an embedded Type0 font and a ToUnicode map for every letter', () => {
+test('generatePdf makes a PDF 1.4 with the regular and the bold font embedded as subsets, with a ToUnicode map for every letter', () => {
   const c = content({ text: `${ACCENTS.czech}\n\n${ACCENTS.german}\n\nä ö ü Ä Ö Ü\n\n${ACCENTS.russian}` })
   const bytes = generatePdf(c)
   assert.equal(bytes.subarray(0, 8).toString('latin1'), '%PDF-1.4')
   assert.match(bytes.toString('latin1'), /%%EOF\s*$/)
   const text = bytes.toString('latin1')
   assert.match(text, /\/Type \/Catalog/)
-  assert.match(text, /\/Subtype \/Type0/)
-  assert.match(text, /\/Subtype \/CIDFontType2/)
+  assert.equal((text.match(/\/Subtype \/Type0/g) ?? []).length, 2, 'regular and bold Type0 fonts')
+  assert.equal((text.match(/\/Subtype \/CIDFontType2/g) ?? []).length, 2)
+  assert.match(text, /\/BaseFont \/DOCBLD\+DejaVuSans\b/)
+  assert.match(text, /\/BaseFont \/DOCBLD\+DejaVuSans-Bold\b/)
   assert.match(text, /\/Encoding \/Identity-H/)
-  assert.match(text, /\/FontFile2 \d+ 0 R/)
-  assert.match(text, /\/ToUnicode \d+ 0 R/)
+  assert.equal((text.match(/\/FontFile2 \d+ 0 R/g) ?? []).length, 2)
+  assert.equal((text.match(/\/ToUnicode \d+ 0 R/g) ?? []).length, 2)
   assert.match(text, /\/CIDToGIDMap \/Identity/)
   assert.match(text, /\/MediaBox \[0 0 595\.28 841\.89\]/)
+  assert.ok(!text.includes('2 Tr'), 'no outlined (stroked) text')
 
   const streams = inflatedStreams(bytes)
-  const cmap = streams.find((stream) => stream.startsWith('/CIDInit'))
-  assert.ok(cmap !== undefined, 'a ToUnicode CMap stream is present')
+  const cmaps = streams.filter((stream) => stream.startsWith('/CIDInit'))
+  assert.equal(cmaps.length, 2, 'a ToUnicode map for the regular and the bold font')
   const font = loadPdfFont()
   for (const char of ['č', 'ř', 'ě', 'ů', 'ß', 'ä', 'ü', 'Ё', 'Я', '€', '„']) {
     const cp = char.codePointAt(0) ?? 0
     const gid = font.glyphOf(cp)
     const line = `<${gid.toString(16).padStart(4, '0').toUpperCase()}> <${cp.toString(16).padStart(4, '0').toUpperCase()}>`
-    assert.ok(cmap.includes(line), `ToUnicode maps the glyph of ${char} to U+${cp.toString(16)}`)
+    assert.ok(cmaps.some((cmap) => cmap.includes(line)), `ToUnicode maps the glyph of ${char} to U+${cp.toString(16)}`)
   }
-  // The whole font file (756072 bytes) is embedded as one stream.
-  assert.ok(streams.some((stream) => stream.length >= 756_072), 'the font bytes are embedded')
+
+  // Both font programs are embedded as subsets (much smaller than the 756072 and 704128 byte originals), and each is a readable TrueType font with its own advances.
+  const programs = streams
+    .filter((stream) => stream.length > 2000 && stream.startsWith('\x00\x01\x00\x00'))
+    .map((stream) => Buffer.from(stream, 'latin1'))
+  assert.equal(programs.length, 2, 'a subset program for each font')
+  const advances: number[] = []
+  for (const program of programs) {
+    assert.ok(program.length < 400_000, `the subset font program is cut (${String(program.length)} bytes)`)
+    const parsed = parseTrueType(program)
+    const a = parsed.glyphOf(0x41)
+    assert.notEqual(a, 0, 'the subset keeps the character map')
+    assert.notEqual(parsed.glyphOf(0x10d), 0, 'the subset keeps Czech letters')
+    advances.push(parsed.advance(a))
+  }
+  const regular = loadPdfFont()
+  const bold = loadPdfBoldFont()
+  assert.ok(advances.includes(regular.advance(regular.glyphOf(0x41))), 'the regular subset is the regular face')
+  assert.ok(advances.includes(bold.advance(bold.glyphOf(0x41))), 'the bold subset is the bold face')
+  assert.ok(!streams.some((stream) => stream.length >= 700_000), 'no whole font file is embedded')
 })
 
 test('the drawn text keeps the title, headings, bullets and footer in order on the page', () => {
@@ -164,10 +185,48 @@ test('sampleInput document renders cleanly (regression of the full offer layout)
     items: input.items,
   }
   const bytes = generatePdf(c2)
-  assert.ok(bytes.length > 100_000)
+  assert.ok(bytes.length > 20_000 && bytes.length < 300_000, `a subset PDF (${String(bytes.length)} bytes)`)
   const pages = pdfPageTexts(c2)
   assert.equal(pages.length, 1)
   assert.ok((pages[0] ?? []).includes('Sehr geehrter Herr Novák,'))
+})
+
+test('titles, headings, kind labels, table headings and the DRAFT badge use the real bold font, body text the regular one', () => {
+  const c = content({
+    kind: 'invoice_draft',
+    language: 'de',
+    items: [{ description: 'Beratung', quantity: '1', unitPrice: '10,00 €', amount: '10,00 €' }],
+  })
+  const placed = pdfPlacedText(c)[0] ?? []
+  const find = (text: string) => placed.find((item) => item.text === text)
+  assert.equal(find('Angebot für Herrn Novák')?.bold, true, 'title')
+  assert.equal(find('RECHNUNGSENTWURF')?.bold, true, 'kind label')
+  assert.equal(find('ENTWURF')?.bold, true, 'DRAFT badge')
+  assert.equal(find('Leistungen')?.bold, true, 'heading')
+  assert.equal(find('Beschreibung')?.bold, true, 'table heading')
+  assert.equal(find('Sehr geehrter Herr Novák,')?.bold, false, 'body paragraph')
+  assert.equal(find('Beratung')?.bold, false, 'table cell')
+  const streams = inflatedStreams(generatePdf(c))
+  const contentStreams = streams.filter((stream) => stream.includes(' Tj '))
+  assert.ok(contentStreams.some((stream) => stream.includes('/F2 ')), 'bold text is drawn with the bold font')
+  assert.ok(contentStreams.every((stream) => !stream.includes('2 Tr')), 'no text is drawn as an outline')
+})
+
+test('reference on the left and date on the right share one line', () => {
+  const placed = pdfPlacedText(content({ language: 'de', date: '2026-12-26' }))[0] ?? []
+  const reference = placed.find((item) => item.text === 'Referenz: ANG-2026-042')
+  const date = placed.find((item) => item.text === 'Datum: 26.12.2026')
+  assert.ok(reference !== undefined && date !== undefined)
+  assert.ok(Math.abs(reference.top - date.top) < 0.01, 'reference and date have the same top')
+  assert.ok(reference.x < 80, 'the reference starts at the left margin')
+  assert.ok(date.x > 300, 'the date sits at the right')
+
+  const referenceOnly = pdfPageTexts(content({ date: '' })).flat().join('\n')
+  assert.match(referenceOnly, /Reference: ANG-2026-042/)
+  assert.doesNotMatch(referenceOnly, /Date:/)
+  const dateOnly = pdfPageTexts(content({ reference: '' })).flat().join('\n')
+  assert.match(dateOnly, /Date: 26 December 2026/)
+  assert.doesNotMatch(dateOnly, /Reference:/)
 })
 
 test('all fixed words and the date follow the document language in the PDF', () => {

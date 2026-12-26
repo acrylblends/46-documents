@@ -1,7 +1,9 @@
 /**
- * The one font the PDF writer embeds: DejaVu Sans (see fonts/LICENSE_DEJAVU), which covers Latin Extended (Czech,
- * German) and Cyrillic (Russian). This file reads only the TrueType tables a PDF needs: the character map, the advance
- * widths and the vertical metrics. No dependency and no network; the font file is part of the Blend.
+ * The two fonts the PDF writer embeds: DejaVu Sans and DejaVu Sans Bold (see fonts/LICENSE_DEJAVU), which cover Latin
+ * Extended (Czech, German, Spanish), Cyrillic (Russian, Ukrainian) and the signs a letter uses. This file reads the
+ * TrueType tables a PDF needs (character map, advance widths, vertical metrics) and cuts a subset font program that
+ * keeps only the glyphs a document uses (with the components of composite glyphs), so real bold can be embedded without
+ * carrying the whole font. No dependency and no network; the font files are part of the Blend.
  */
 import { readFileSync } from 'node:fs'
 
@@ -118,7 +120,7 @@ function readCmap(data: Buffer, table: Table): (codePoint: number) => number {
   return best.lookup
 }
 
-export function parseTrueType(bytes: Buffer): TrueTypeFont {
+function tableDirectory(bytes: Buffer): Map<string, Table> {
   if (bytes.length < 12) throw new Error('The font file is too short to be a TrueType font.')
   const count = u16(bytes, 4)
   if (12 + count * 16 > bytes.length) throw new Error('The font file is cut short before its table directory ends.')
@@ -128,6 +130,11 @@ export function parseTrueType(bytes: Buffer): TrueTypeFont {
     const tag = bytes.toString('latin1', at, at + 4)
     tables.set(tag, { offset: u32(bytes, at + 8), length: u32(bytes, at + 12) })
   }
+  return tables
+}
+
+export function parseTrueType(bytes: Buffer): TrueTypeFont {
+  const tables = tableDirectory(bytes)
   const table = (tag: string): Table => {
     const found = tables.get(tag)
     if (found === undefined || found.offset + found.length > bytes.length) throw new Error(`The font file has no readable "${tag}" table.`)
@@ -178,10 +185,184 @@ export function parseTrueType(bytes: Buffer): TrueTypeFont {
   }
 }
 
+/** The glyph ids of a composite glyph's components (empty for a simple glyph). */
+function componentGlyphs(glyph: Buffer): number[] {
+  if (glyph.length < 10 || glyph.readInt16BE(0) >= 0) return []
+  const components: number[] = []
+  let at = 10
+  for (;;) {
+    if (at + 4 > glyph.length) break
+    const flags = glyph.readUInt16BE(at)
+    components.push(glyph.readUInt16BE(at + 2))
+    at += 4
+    at += (flags & 0x0001) !== 0 ? 4 : 2 // ARG_1_AND_2_ARE_WORDS
+    if ((flags & 0x0008) !== 0) at += 2 // WE_HAVE_A_SCALE
+    else if ((flags & 0x0040) !== 0) at += 4 // WE_HAVE_AN_X_AND_Y_SCALE
+    else if ((flags & 0x0080) !== 0) at += 8 // WE_HAVE_A_TWO_BY_TWO
+    if ((flags & 0x0020) === 0) break // MORE_COMPONENTS
+  }
+  return components
+}
+
+function tableChecksum(bytes: Buffer): number {
+  let sum = 0
+  const padded = bytes.length % 4 === 0 ? bytes : Buffer.concat([bytes, Buffer.alloc(4 - (bytes.length % 4))])
+  for (let at = 0; at < padded.length; at += 4) sum = (sum + padded.readUInt32BE(at)) >>> 0
+  return sum
+}
+
+/**
+ * A subset TrueType font program: the glyphs in `usedGlyphs` (plus .notdef, plus every component of a composite glyph),
+ * keeping their original glyph ids so the PDF can use Identity-H and Identity CIDToGIDMap unchanged. The tables that
+ * describe the character map, metrics and hinting are copied from the original font; glyphs not used get empty outlines.
+ */
+export function subsetTrueType(font: TrueTypeFont, usedGlyphs: Iterable<number>): Buffer {
+  const data = font.bytes
+  const tables = tableDirectory(data)
+  const table = (tag: string): Table => {
+    const found = tables.get(tag)
+    if (found === undefined || found.offset + found.length > data.length) throw new Error(`The font has no readable "${tag}" table to subset.`)
+    return found
+  }
+  const headTable = table('head')
+  const maxpTable = table('maxp')
+  const glyfTable = table('glyf')
+  const locaTable = table('loca')
+  const numGlyphs = u16(data, maxpTable.offset + 4)
+  const locFormat = i16(data, headTable.offset + 50)
+
+  const glyphOffsets: number[] = []
+  for (let glyphId = 0; glyphId <= numGlyphs; glyphId += 1) {
+    let value: number
+    if (locFormat === 1) {
+      const at = locaTable.offset + glyphId * 4
+      if (at + 4 > locaTable.offset + locaTable.length) throw new Error('The font loca table ends too early.')
+      value = u32(data, at)
+    } else {
+      const at = locaTable.offset + glyphId * 2
+      if (at + 2 > locaTable.offset + locaTable.length) throw new Error('The font loca table ends too early.')
+      value = u16(data, at) * 2
+    }
+    glyphOffsets.push(Math.min(value, glyfTable.length))
+  }
+  const glyphBytes = (glyphId: number): Buffer => {
+    const start = glyphOffsets[glyphId] ?? 0
+    const end = glyphOffsets[glyphId + 1] ?? start
+    if (end <= start) return Buffer.alloc(0)
+    return data.subarray(glyfTable.offset + start, glyfTable.offset + Math.min(end, glyfTable.length))
+  }
+
+  const needed = new Set<number>([0])
+  const queue: number[] = []
+  for (const glyphId of usedGlyphs) {
+    if (Number.isInteger(glyphId) && glyphId >= 0 && glyphId < numGlyphs && !needed.has(glyphId)) {
+      needed.add(glyphId)
+      if (glyphId !== 0) queue.push(glyphId)
+    }
+  }
+  while (queue.length > 0) {
+    const glyphId = queue.pop() as number
+    for (const component of componentGlyphs(glyphBytes(glyphId))) {
+      if (component < numGlyphs && !needed.has(component)) {
+        needed.add(component)
+        queue.push(component)
+      }
+    }
+  }
+
+  const parts: Buffer[] = []
+  const locations = new Array<number>(numGlyphs + 1).fill(0)
+  let position = 0
+  for (let glyphId = 0; glyphId < numGlyphs; glyphId += 1) {
+    locations[glyphId] = position
+    if (!needed.has(glyphId)) continue
+    const glyph = glyphBytes(glyphId)
+    if (glyph.length === 0) continue
+    parts.push(glyph)
+    position += glyph.length
+    const pad = (4 - (position % 4)) % 4
+    if (pad > 0) {
+      parts.push(Buffer.alloc(pad))
+      position += pad
+    }
+  }
+  locations[numGlyphs] = position
+  const glyf = Buffer.concat(parts)
+  const loca = Buffer.alloc((numGlyphs + 1) * 4)
+  for (let glyphId = 0; glyphId <= numGlyphs; glyphId += 1) loca.writeUInt32BE(locations[glyphId] ?? 0, glyphId * 4)
+
+  const head = Buffer.from(data.subarray(headTable.offset, headTable.offset + headTable.length))
+  head.writeUInt32BE(0, 8) // checkSumAdjustment, computed below
+  head.writeInt16BE(1, 50) // long loca offsets (we write 32-bit offsets)
+
+  const output: Array<{ tag: string; data: Buffer }> = [
+    { tag: 'glyf', data: glyf },
+    { tag: 'head', data: head },
+    { tag: 'loca', data: loca },
+  ]
+  const copy = (tag: string): void => {
+    const found = tables.get(tag)
+    if (found !== undefined && found.offset + found.length <= data.length) {
+      output.push({ tag, data: Buffer.from(data.subarray(found.offset, found.offset + found.length)) })
+    }
+  }
+  copy('cmap')
+  copy('OS/2')
+  copy('hhea')
+  copy('hmtx')
+  copy('maxp')
+  copy('cvt ')
+  copy('fpgm')
+  copy('prep')
+  output.sort((left, right) => (left.tag < right.tag ? -1 : left.tag > right.tag ? 1 : 0))
+
+  const count = output.length
+  const maxPowerOfTwo = 2 ** Math.floor(Math.log2(count))
+  const searchRange = maxPowerOfTwo * 16
+  const entrySelector = Math.floor(Math.log2(maxPowerOfTwo))
+  const rangeShift = count * 16 - searchRange
+  let offset = 12 + count * 16
+  const records: Buffer[] = []
+  const payloads: Buffer[] = []
+  const tableOffsets: number[] = []
+  for (const entry of output) {
+    const record = Buffer.alloc(16)
+    record.write(entry.tag, 0, 4, 'latin1')
+    record.writeUInt32BE(tableChecksum(entry.data), 4)
+    record.writeUInt32BE(offset, 8)
+    record.writeUInt32BE(entry.data.length, 12)
+    records.push(record)
+    tableOffsets.push(offset)
+    const padded = entry.data.length % 4 === 0 ? entry.data : Buffer.concat([entry.data, Buffer.alloc(4 - (entry.data.length % 4))])
+    payloads.push(padded)
+    offset += padded.length
+  }
+  const header = Buffer.alloc(12)
+  header.writeUInt32BE(0x00010000, 0)
+  header.writeUInt16BE(count, 4)
+  header.writeUInt16BE(searchRange, 6)
+  header.writeUInt16BE(entrySelector, 8)
+  header.writeUInt16BE(rangeShift, 10)
+  const fontBytes = Buffer.concat([header, ...records, ...payloads])
+  let total = 0
+  for (let at = 0; at < fontBytes.length; at += 4) total = (total + fontBytes.readUInt32BE(at)) >>> 0
+  const headIndex = output.findIndex((entry) => entry.tag === 'head')
+  const headOffset = tableOffsets[headIndex] ?? 0
+  if (headIndex !== -1) fontBytes.writeUInt32BE((0xb1b0afba - total) >>> 0, headOffset + 8)
+  return fontBytes
+}
+
 let loaded: TrueTypeFont | undefined
+let loadedBold: TrueTypeFont | undefined
 
 /** The bundled DejaVu Sans, parsed once per process. */
 export function loadPdfFont(): TrueTypeFont {
   loaded ??= parseTrueType(readFileSync(new URL('./fonts/DejaVuSans.ttf', import.meta.url)))
   return loaded
+}
+
+/** The bundled DejaVu Sans Bold, parsed once per process. */
+export function loadPdfBoldFont(): TrueTypeFont {
+  loadedBold ??= parseTrueType(readFileSync(new URL('./fonts/DejaVuSans-Bold.ttf', import.meta.url)))
+  return loadedBold
 }

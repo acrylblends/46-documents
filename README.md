@@ -9,8 +9,10 @@ and phone width.
 
 Built on the blank ACRYL template (Cordis plugins, Node 22.19+, no build step) and the WebBoxes kit
 `@acryldev/webboxes-kit` 0.2.1. No PDF, Word, ZIP or font library was added: the PDF writer, the DOCX writer and the
-TrueType reader are small files in `plugins/documents/`, and the one bundled font is DejaVu Sans
-(`plugins/documents/fonts/`, see `fonts/LICENSE_DEJAVU`).
+TrueType reader and subsetter are small files in `plugins/documents/`. The two bundled fonts are DejaVu Sans and DejaVu
+Sans Bold (`plugins/documents/fonts/`, see `fonts/LICENSE_DEJAVU`); the PDF embeds each as a subset holding only the
+glyphs the document uses (with the components of composite glyphs), so real bold costs a few kilobytes, not the whole
+font, and no text is drawn as an outline.
 
 ## Operations
 

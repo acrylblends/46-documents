@@ -110,9 +110,9 @@ input,select,textarea,button{font:inherit}
 .paper .kind{font-size:.74rem;font-weight:700;letter-spacing:.08em;color:#6b7280}
 .paper .stamp{display:inline-block;background:#b42318;color:#fff;font-weight:800;letter-spacing:.06em;font-size:.8rem;padding:3px 10px;border-radius:4px}
 .paper h2{font-size:1.65rem;line-height:1.2;margin:0 0 10px;letter-spacing:-.015em;overflow-wrap:anywhere}
-.paper .meta{color:#6b7280;font-size:.86rem;margin:0 0 14px}
-.paper .meta p{margin:0}
-.paper .meta p.right{text-align:right}
+.paper .meta{color:#6b7280;font-size:.86rem;margin:0 0 14px;display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.paper .meta p{margin:0;min-width:0}
+.paper .meta p.right{text-align:right;white-space:nowrap}
 .paper .party{margin:0 0 12px;white-space:pre-line;overflow-wrap:anywhere}
 .paper .party.sender{color:#6b7280;font-size:.88rem}
 .paper hr{border:0;border-top:1px solid var(--paper-line);margin:16px 0 18px}
@@ -145,7 +145,7 @@ input,select,textarea,button{font:inherit}
 .items-editor{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0;display:flex;flex-direction:column;gap:8px;min-width:0}
 .items-editor legend{font-weight:600;font-size:.9rem;padding:0 4px}
 .items-editor .hint{margin:0;color:var(--muted);font-size:.83rem;line-height:1.45}
-.item-row{display:flex;flex-direction:column;gap:6px;padding:10px 0 2px;border-top:1px solid var(--line)}
+.item-row{display:flex;flex-direction:column;gap:6px;padding:10px 0 6px;border-top:1px solid var(--line)}
 .item-row:first-child{border-top:0;padding-top:0}
 .form .item-row label{font-weight:500;font-size:.8rem;color:var(--muted);gap:3px}
 .form .item-row input{padding:7px 9px;font-size:.95rem}

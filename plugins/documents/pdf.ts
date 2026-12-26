@@ -1,11 +1,12 @@
 /**
- * A small PDF 1.4 writer for text documents: A4 pages, DejaVu Sans embedded as a Type 0 font with Identity-H and a
- * ToUnicode map (so the Czech, German and Russian letters show and copy out as the right characters), word wrapping,
- * bullets, headings and an items table. No dependency, no network: zlib for the streams is Node's own.
+ * A small PDF 1.4 writer for text documents: A4 pages, DejaVu Sans and DejaVu Sans Bold embedded as Type 0 fonts with
+ * Identity-H and a ToUnicode map (so the Czech, German, Spanish, Russian and Ukrainian letters show and copy out as the
+ * right characters), each cut to a subset of the glyphs the document uses. Word wrapping, bullets, headings, an items
+ * table and real bold (no outlined text). No dependency, no network: zlib for the streams is Node's own.
  */
 import { deflateSync } from 'node:zlib'
 import { DocumentError } from './errors.ts'
-import { loadPdfFont, type TrueTypeFont } from './font.ts'
+import { loadPdfBoldFont, loadPdfFont, subsetTrueType, type TrueTypeFont } from './font.ts'
 import { formatDocumentDate, labelsOf } from './i18n.ts'
 import { layoutBlocks, type DocumentContent } from './model.ts'
 
@@ -29,9 +30,17 @@ const COLOR = {
 const num = (value: number): string => (Number.isInteger(value) ? String(value) : value.toFixed(2))
 const rgb = (color: Rgb): string => `${color[0].toFixed(3)} ${color[1].toFixed(3)} ${color[2].toFixed(3)} rg`
 
+interface PlacedText {
+  text: string
+  x: number
+  top: number
+  bold: boolean
+}
+
 interface PdfLayoutPage {
   ops: string[]
   texts: string[]
+  placed: PlacedText[]
 }
 
 class GlyphEncoder {
@@ -75,6 +84,11 @@ class GlyphEncoder {
       .map(([gid, cp]) => ({ gid, cp, width: Math.round((this.font.advance(gid) / this.font.unitsPerEm) * 1000) }))
       .sort((left, right) => left.gid - right.gid)
   }
+}
+
+interface PdfTextFonts {
+  readonly regular: GlyphEncoder
+  readonly bold: GlyphEncoder
 }
 
 function wrapText(text: string, size: number, maxWidth: number, enc: GlyphEncoder): string[] {
@@ -127,7 +141,7 @@ interface TextStyle {
 }
 
 function drawText(
-  enc: GlyphEncoder,
+  fonts: PdfTextFonts,
   page: PdfLayoutPage,
   text: string,
   x: number,
@@ -136,37 +150,37 @@ function drawText(
   style: TextStyle = {},
 ): number {
   if (text === '') return 0
+  const bold = style.bold === true
+  const enc = bold ? fonts.bold : fonts.regular
   const width = enc.width(text, size)
   const drawX = style.align === 'right' ? (style.rightX ?? x) - width : x
   const baseline = PAGE_H - (top + size * 0.86)
   const color = rgb(style.color ?? COLOR.ink)
   const hex = enc.encode(text)
-  const prefix = `q ${color} BT`
-  const body = ` /F1 ${size.toFixed(2)} Tf 1 0 0 1 ${drawX.toFixed(2)} ${baseline.toFixed(2)} Tm <${hex}> Tj`
-  const op = style.bold === true
-    ? `q ${color} ${Math.max(0.25, size * 0.035).toFixed(2)} w BT 2 Tr /F1 ${size.toFixed(2)} Tf 1 0 0 1 ${drawX.toFixed(2)} ${baseline.toFixed(2)} Tm <${hex}> Tj 0 Tr ET Q`
-    : `${prefix}${body} ET Q`
-  page.ops.push(op)
+  page.ops.push(
+    `q ${color} BT /${bold ? 'F2' : 'F1'} ${size.toFixed(2)} Tf 1 0 0 1 ${drawX.toFixed(2)} ${baseline.toFixed(2)} Tm <${hex}> Tj ET Q`,
+  )
   page.texts.push(text)
+  page.placed.push({ text, x: drawX, top, bold })
   return width
 }
 
 class LayoutBuilder {
-  readonly enc: GlyphEncoder
+  readonly fonts: PdfTextFonts
   readonly pages: PdfLayoutPage[] = []
   page: PdfLayoutPage
   y = MARGIN_TOP
   /** Drawn at the top of every page after the first; the starting y for the content is set by it. */
   continuation: ((builder: LayoutBuilder) => void) | undefined
 
-  constructor(enc: GlyphEncoder) {
-    this.enc = enc
-    this.page = { ops: [], texts: [] }
+  constructor(fonts: PdfTextFonts) {
+    this.fonts = fonts
+    this.page = { ops: [], texts: [], placed: [] }
     this.pages.push(this.page)
   }
 
   addPage(): void {
-    this.page = { ops: [], texts: [] }
+    this.page = { ops: [], texts: [], placed: [] }
     this.pages.push(this.page)
     this.y = MARGIN_TOP
     if (this.pages.length > 1 && this.continuation !== undefined) this.continuation(this)
@@ -177,7 +191,7 @@ class LayoutBuilder {
   }
 
   draw(text: string, x: number, top: number, size: number, style: TextStyle = {}): number {
-    return drawText(this.enc, this.page, text, x, top, size, style)
+    return drawText(this.fonts, this.page, text, x, top, size, style)
   }
 
   rule(yTop: number, color: Rgb = COLOR.faint, width = 0.6): void {
@@ -192,7 +206,8 @@ class LayoutBuilder {
   ): void {
     const x = options.x ?? MARGIN_X
     const width = options.width ?? PAGE_W - MARGIN_X * 2
-    const lines = wrapText(text, options.size, width, this.enc)
+    const enc = options.bold === true ? this.fonts.bold : this.fonts.regular
+    const lines = wrapText(text, options.size, width, enc)
     for (const line of lines) {
       this.ensure(options.lineHeight)
       if (options.align === 'right') {
@@ -212,8 +227,8 @@ interface Column {
   readonly align: 'left' | 'right'
 }
 
-function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuilder {
-  const b = new LayoutBuilder(enc)
+function layoutDocument(content: DocumentContent, fonts: PdfTextFonts): LayoutBuilder {
+  const b = new LayoutBuilder(fonts)
   const draft = content.kind === 'invoice_draft'
   const contentWidth = PAGE_W - MARGIN_X * 2
   const labels = labelsOf(content.language)
@@ -223,7 +238,7 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
   b.continuation = (builder) => {
     builder.draw(labels.kind[content.kind], MARGIN_X, builder.y + 2, 8.3, { bold: true, color: COLOR.muted })
     if (draft) {
-      const labelWidth = builder.enc.width(labels.draftTitle, 10)
+      const labelWidth = fonts.bold.width(labels.draftTitle, 10)
       const badgeWidth = labelWidth + 16
       const badgeX = PAGE_W - MARGIN_X - badgeWidth
       const badgeTop = builder.y - 2
@@ -233,7 +248,7 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
       )
       builder.draw(labels.draftTitle, badgeX + 8, badgeTop + 2.8, 10, { color: COLOR.white, bold: true })
     } else {
-      const title = fitText(content.title, 8.5, contentWidth - 180, builder.enc)
+      const title = fitText(content.title, 8.5, contentWidth - 180, fonts.regular)
       builder.draw(title, MARGIN_X, builder.y + 1.5, 8.5, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
     }
     builder.rule(builder.y + 19, COLOR.faint, 0.5)
@@ -243,7 +258,7 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
   // Top row: the kind at the left, a red DRAFT badge at the right of every invoice draft.
   b.draw(labels.kind[content.kind], MARGIN_X, b.y + 3, 8.5, { bold: true, color: COLOR.muted })
   if (draft) {
-    const labelWidth = enc.width(labels.draftTitle, 12)
+    const labelWidth = fonts.bold.width(labels.draftTitle, 12)
     const badgeWidth = labelWidth + 20
     const badgeX = PAGE_W - MARGIN_X - badgeWidth
     const badgeTop = b.y - 2
@@ -258,9 +273,30 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
   b.write(content.title, { size: 20, lineHeight: 25, bold: true })
   b.y += 6
 
-  if (content.reference !== '') b.write(`${labels.reference}: ${content.reference}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted })
-  if (printedDate !== '') b.write(`${labels.date}: ${printedDate}`, { size: 9.5, lineHeight: 13.5, color: COLOR.muted, align: 'right' })
-  if (content.reference !== '' || printedDate !== '') b.y += 8
+  // Reference on the left and date on the right, on one line (reference wraps under itself if very long).
+  const referenceText = content.reference !== '' ? `${labels.reference}: ${content.reference}` : ''
+  const dateText = printedDate !== '' ? `${labels.date}: ${printedDate}` : ''
+  if (referenceText !== '' || dateText !== '') {
+    const dateWidth = dateText !== '' ? fonts.regular.width(dateText, 9.5) : 0
+    const gap = dateText !== '' ? 16 : 0
+    b.ensure(13.5)
+    if (referenceText !== '') {
+      const available = Math.max(80, contentWidth - dateWidth - gap)
+      const lines = wrapText(referenceText, 9.5, available, fonts.regular)
+      for (const [index, line] of lines.entries()) {
+        b.ensure(13.5)
+        b.draw(line, MARGIN_X, b.y, 9.5, { color: COLOR.muted })
+        if (index === 0 && dateText !== '') {
+          b.draw(dateText, MARGIN_X, b.y, 9.5, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
+        }
+        b.y += 13.5
+      }
+    } else {
+      b.draw(dateText, MARGIN_X, b.y, 9.5, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
+      b.y += 13.5
+    }
+    b.y += 8
+  }
 
   if (content.recipient !== '') {
     for (const line of content.recipient.split('\n')) b.write(line, { size: 10.5, lineHeight: 15 })
@@ -291,7 +327,7 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
     const headerSize = 8.3
     const headerLineHeight = 11.2
     const headerLines = columns.map((column) =>
-      wrapText(column.label, headerSize, column.width - (column.align === 'right' ? 4 : 6), enc),
+      wrapText(column.label, headerSize, column.width - (column.align === 'right' ? 4 : 6), fonts.bold),
     )
     const headerHeight = Math.max(1, ...headerLines.map((lines) => lines.length)) * headerLineHeight + 6
     const drawHeader = (): void => {
@@ -317,7 +353,7 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
       const cellLines = columns.map((column) => {
         const value = item[column.key]
         const available = column.width - (column.align === 'right' ? 6 : 8)
-        return value === '' ? [] : wrapText(value, 9.8, available, enc)
+        return value === '' ? [] : wrapText(value, 9.8, available, fonts.regular)
       })
       const lineHeight = 13.4
       const rowHeight = Math.max(1, ...cellLines.map((lines) => lines.length)) * lineHeight + 6
@@ -357,7 +393,7 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
     } else if (block.type === 'bullets') {
       const indent = 14
       for (const item of block.items) {
-        const lines = wrapText(item, 10.5, contentWidth - indent, enc)
+        const lines = wrapText(item, 10.5, contentWidth - indent, fonts.regular)
         for (const [index, line] of lines.entries()) {
           b.ensure(15.2)
           if (index === 0) b.draw('•', MARGIN_X, b.y, 10.5)
@@ -381,21 +417,21 @@ function layoutDocument(content: DocumentContent, enc: GlyphEncoder): LayoutBuil
     )
     const textTop = ruleTop + 8
     const pageLabel = labels.page(index + 1, total)
-    const leftWidth = contentWidth - enc.width(pageLabel, 8) - 16
+    const leftWidth = contentWidth - fonts.regular.width(pageLabel, 8) - 16
     if (draft) {
-      drawText(enc, page, fitText(labels.draftNote, 8, leftWidth, enc), MARGIN_X, textTop, 8, { color: COLOR.danger })
+      drawText(fonts, page, fitText(labels.draftNote, 8, leftWidth, fonts.regular), MARGIN_X, textTop, 8, { color: COLOR.danger })
     } else {
-      drawText(enc, page, fitText(content.title, 8, leftWidth, enc), MARGIN_X, textTop, 8, { color: COLOR.muted })
+      drawText(fonts, page, fitText(content.title, 8, leftWidth, fonts.regular), MARGIN_X, textTop, 8, { color: COLOR.muted })
     }
-    drawText(enc, page, pageLabel, MARGIN_X, textTop, 8, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
+    drawText(fonts, page, pageLabel, MARGIN_X, textTop, 8, { color: COLOR.muted, align: 'right', rightX: PAGE_W - MARGIN_X })
   }
 
   return b
 }
 
-/** Every character the PDF will draw, checked against the embedded font. */
+/** Every character the PDF will draw, checked against both embedded fonts (regular and bold). */
 export function assertPdfCovers(content: DocumentContent): void {
-  const font = loadPdfFont()
+  const fonts = [loadPdfFont(), loadPdfBoldFont()]
   const labels = labelsOf(content.language)
   const strings: string[] = [
     content.title,
@@ -420,11 +456,13 @@ export function assertPdfCovers(content: DocumentContent): void {
   ]
   for (const item of content.items) strings.push(item.description, item.quantity, item.unitPrice, item.amount)
   const missing = new Set<number>()
-  for (const text of strings) {
-    for (const char of text) {
-      const codePoint = char.codePointAt(0) ?? 0
-      if (codePoint === 0x0a || codePoint === 0x0d) continue
-      if (font.glyphOf(codePoint) === 0) missing.add(codePoint)
+  for (const font of fonts) {
+    for (const text of strings) {
+      for (const char of text) {
+        const codePoint = char.codePointAt(0) ?? 0
+        if (codePoint === 0x0a || codePoint === 0x0d) continue
+        if (font.glyphOf(codePoint) === 0) missing.add(codePoint)
+      }
     }
   }
   if (missing.size > 0) {
@@ -436,11 +474,20 @@ export function assertPdfCovers(content: DocumentContent): void {
   }
 }
 
+function layOut(content: DocumentContent): LayoutBuilder {
+  assertPdfCovers(content)
+  const fonts: PdfTextFonts = { regular: new GlyphEncoder(loadPdfFont()), bold: new GlyphEncoder(loadPdfBoldFont()) }
+  return layoutDocument(content, fonts)
+}
+
 /** The drawn text of each page, for tests and for checking what a document says. */
 export function pdfPageTexts(content: DocumentContent): string[][] {
-  assertPdfCovers(content)
-  const enc = new GlyphEncoder(loadPdfFont())
-  return layoutDocument(content, enc).pages.map((page) => page.texts)
+  return layOut(content).pages.map((page) => page.texts)
+}
+
+/** Where each drawn text stands on its page (left x, top y, bold or not), for placement tests. */
+export function pdfPlacedText(content: DocumentContent): Array<Array<{ text: string; x: number; top: number; bold: boolean }>> {
+  return layOut(content).pages.map((page) => page.placed)
 }
 
 function utf16BeHex(codePoint: number): string {
@@ -541,25 +588,61 @@ class PdfWriter {
   }
 }
 
-/** Makes the PDF file for a document. Text is drawn as written; an invoice draft always carries DRAFT. */
+/** Writes one embedded Type 0 font: its subset TrueType program, widths, descriptor and ToUnicode map. */
+function writeEmbeddedFont(
+  writer: PdfWriter,
+  type0: number,
+  font: TrueTypeFont,
+  encoder: GlyphEncoder,
+  baseName: string,
+  stemV: number,
+): void {
+  const used = encoder.usedGlyphs()
+  const subset = subsetTrueType(font, used.map((glyph) => glyph.gid))
+  const fontFile = writer.addStream(`/Length1 ${String(subset.length)} /Filter /FlateDecode`, deflateSync(subset))
+  const toUnicode = writer.addStream('/Filter /FlateDecode', deflateSync(Buffer.from(buildToUnicode(used), 'latin1')))
+  const descriptor = writer.reserve()
+  const cidFont = writer.reserve()
+  const scale = 1000 / font.unitsPerEm
+  const widths = used.map((glyph) => `${String(glyph.gid)} [${String(glyph.width)}]`).join(' ')
+  // A subset name carries the six-letter tag the PDF format uses to mark a cut font (the subset is not the whole font).
+  const subsetName = `DOCBLD+${baseName}`
+  writer.set(
+    type0,
+    `<< /Type /Font /Subtype /Type0 /BaseFont /${subsetName} /Encoding /Identity-H /DescendantFonts [${String(cidFont)} 0 R] /ToUnicode ${String(toUnicode)} 0 R >>`,
+  )
+  writer.set(
+    cidFont,
+    `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /${subsetName} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${String(descriptor)} 0 R /DW 1000 /W [${widths}] /CIDToGIDMap /Identity >>`,
+  )
+  const bbox = font.bbox.map((value) => Math.round(value * scale)).join(' ')
+  writer.set(
+    descriptor,
+    `<< /Type /FontDescriptor /FontName /${subsetName} /Flags 32 /FontBBox [${bbox}] /ItalicAngle 0 /Ascent ${String(Math.round(font.ascender * scale))} /Descent ${String(Math.round(font.descender * scale))} /CapHeight ${String(Math.round(font.capHeight * scale))} /StemV ${String(stemV)} /FontFile2 ${String(fontFile)} 0 R >>`,
+  )
+}
+
+/** Makes the PDF file for a document. Text is drawn as written; an invoice draft always carries the DRAFT word of its language. */
 export function generatePdf(content: DocumentContent): Buffer {
   assertPdfCovers(content)
-  const font = loadPdfFont()
-  const enc = new GlyphEncoder(font)
-  const layout = layoutDocument(content, enc)
+  const regularFont = loadPdfFont()
+  const boldFont = loadPdfBoldFont()
+  const fonts: PdfTextFonts = { regular: new GlyphEncoder(regularFont), bold: new GlyphEncoder(boldFont) }
+  const layout = layoutDocument(content, fonts)
 
   const writer = new PdfWriter()
   const catalog = writer.reserve()
   const pages = writer.reserve()
   const info = writer.reserve()
-  const type0 = writer.reserve()
+  const regularType0 = writer.reserve()
+  const boldType0 = writer.reserve()
 
   const pageRefs: number[] = []
   for (const page of layout.pages) {
     const stream = deflateSync(Buffer.from(`${page.ops.join('\n')}\n`, 'latin1'))
     const contentObject = writer.addStream('/Filter /FlateDecode', stream)
     const pageObject = writer.add(
-      `<< /Type /Page /Parent ${String(pages)} 0 R /MediaBox [0 0 ${num(PAGE_W)} ${num(PAGE_H)}] /Resources << /Font << /F1 ${String(type0)} 0 R >> >> /Contents ${String(contentObject)} 0 R >>`,
+      `<< /Type /Page /Parent ${String(pages)} 0 R /MediaBox [0 0 ${num(PAGE_W)} ${num(PAGE_H)}] /Resources << /Font << /F1 ${String(regularType0)} 0 R /F2 ${String(boldType0)} 0 R >> >> /Contents ${String(contentObject)} 0 R >>`,
     )
     pageRefs.push(pageObject)
   }
@@ -568,27 +651,8 @@ export function generatePdf(content: DocumentContent): Buffer {
   writer.set(pages, `<< /Type /Pages /Kids [${pageRefs.map((id) => `${String(id)} 0 R`).join(' ')}] /Count ${String(pageRefs.length)} >>`)
   writer.set(info, `<< /Title <${infoTitleHex(content.title)}> /Producer (Documents Blend) /Creator (Documents Blend) >>`)
 
-  const scale = 1000 / font.unitsPerEm
-  const used = enc.usedGlyphs()
-  const widths = used.map((glyph) => `${String(glyph.gid)} [${String(glyph.width)}]`).join(' ')
-  const toUnicode = writer.addStream('/Filter /FlateDecode', deflateSync(Buffer.from(buildToUnicode(used), 'latin1')))
-  const descriptor = writer.reserve()
-  const cidFont = writer.reserve()
-  const fontFile = writer.addStream(`/Length1 ${String(font.bytes.length)} /Filter /FlateDecode`, deflateSync(font.bytes))
-
-  writer.set(
-    type0,
-    `<< /Type /Font /Subtype /Type0 /BaseFont /DejaVuSans /Encoding /Identity-H /DescendantFonts [${String(cidFont)} 0 R] /ToUnicode ${String(toUnicode)} 0 R >>`,
-  )
-  writer.set(
-    cidFont,
-    `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DejaVuSans /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${String(descriptor)} 0 R /DW 1000 /W [${widths}] /CIDToGIDMap /Identity >>`,
-  )
-  const bbox = font.bbox.map((value) => Math.round(value * scale)).join(' ')
-  writer.set(
-    descriptor,
-    `<< /Type /FontDescriptor /FontName /DejaVuSans /Flags 32 /FontBBox [${bbox}] /ItalicAngle 0 /Ascent ${String(Math.round(font.ascender * scale))} /Descent ${String(Math.round(font.descender * scale))} /CapHeight ${String(Math.round(font.capHeight * scale))} /StemV 80 /FontFile2 ${String(fontFile)} 0 R >>`,
-  )
+  writeEmbeddedFont(writer, regularType0, regularFont, fonts.regular, 'DejaVuSans', 80)
+  writeEmbeddedFont(writer, boldType0, boldFont, fonts.bold, 'DejaVuSans-Bold', 140)
 
   return writer.finish(catalog, info)
 }

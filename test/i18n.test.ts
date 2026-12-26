@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loadPdfFont } from '../plugins/documents/font.ts'
+import { loadPdfBoldFont, loadPdfFont } from '../plugins/documents/font.ts'
 import { allLabels, formatDocumentDate, labelsOf } from '../plugins/documents/i18n.ts'
 import { LANGUAGES } from '../plugins/documents/model.ts'
 
@@ -28,21 +28,26 @@ test('every language has its own unmistakable DRAFT word, kind labels, table hea
   assert.equal(new Set(Object.values(drafts)).size, 6, 'all six draft words differ')
 })
 
-test('the bundled PDF font covers every fixed word of all six languages', () => {
-  const font = loadPdfFont()
+test('both bundled PDF fonts (regular and bold) cover every fixed word of all six languages', () => {
+  const regular = loadPdfFont()
+  const bold = loadPdfBoldFont()
+  assert.notEqual(regular.bytes.length, bold.bytes.length, 'regular and bold are two different font files')
+  assert.notEqual(regular.advance(regular.glyphOf(0x41)), bold.advance(bold.glyphOf(0x41)), 'the bold face has its own widths')
   const strings: string[] = []
   for (const labels of allLabels()) {
     strings.push(labels.languageName, labels.reference, labels.date, labels.draftTitle, labels.draftNote, labels.answerNote, labels.page(1, 10))
     strings.push(...Object.values(labels.kind), ...Object.values(labels.kindName), ...Object.values(labels.table))
   }
-  const missing: string[] = []
-  for (const text of strings) {
-    for (const char of text) {
-      if (char === ' ' || char === '\n') continue
-      if (font.glyphOf(char.codePointAt(0) ?? 0) === 0) missing.push(`${char} (U+${(char.codePointAt(0) ?? 0).toString(16)})`)
+  for (const [name, font] of [['DejaVu Sans', regular], ['DejaVu Sans Bold', bold]] as const) {
+    const missing: string[] = []
+    for (const text of strings) {
+      for (const char of text) {
+        if (char === ' ' || char === '\n') continue
+        if (font.glyphOf(char.codePointAt(0) ?? 0) === 0) missing.push(`${char} (U+${(char.codePointAt(0) ?? 0).toString(16)})`)
+      }
     }
+    assert.deepEqual([...new Set(missing)], [], `every label character has a glyph in ${name}`)
   }
-  assert.deepEqual([...new Set(missing)], [], 'every label character has a glyph in DejaVu Sans')
 })
 
 test('the date is written the way each language writes it', () => {

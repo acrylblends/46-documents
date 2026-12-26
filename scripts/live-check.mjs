@@ -88,6 +88,10 @@ async function expectRefused(operation, input, pattern) {
 
 const log = (line) => console.log(line)
 const SHA256 = /^[a-f0-9]{64}$/
+// Restart check: LIVE_CHECK_KEEP=1 runs through the update and leaves the document (version 2) in place;
+// after the box restart, LIVE_CHECK_RESUME=<document id> checks version 2 and old version 1 are still there, then deletes it.
+const KEEP = process.env.LIVE_CHECK_KEEP === '1'
+const RESUME = process.env.LIVE_CHECK_RESUME ?? ''
 
 const stamp = Date.now().toString(36)
 const original = {
@@ -108,6 +112,54 @@ const original = {
 const changedText = 'Sehr geehrter Herr Novák,\n\nzweite Fassung mit Grüßen.\n\n[items]'
 let createdId = ''
 let deleted = false
+let keepForRestart = false
+
+async function finishDeletion(id, expectedTitle, expectedVersions) {
+  // 5. documents.delete without confirm: refused, nothing deleted.
+  const refusal = await expectRefused('documents.delete', { id }, /needs confirmation/i)
+  assert.match(refusal, /confirm: true/)
+  const stillThere = await expectOk('documents.read', { id })
+  assert.equal(stillThere.version, 2)
+  log(`delete without confirm: refused (${refusal.replace(/\s+/g, ' ').slice(0, 140)}...); document still there`)
+
+  // 6. documents.delete with confirm: true: gone, every version with it.
+  const removed = await expectOk('documents.delete', { id, confirm: true })
+  assert.deepEqual(removed, { deleted: true, id, title: expectedTitle, versions: expectedVersions })
+  await expectRefused('documents.read', { id }, /no document/i)
+  const afterDelete = await expectOk('documents.list', { query: id })
+  assert.equal(afterDelete.documents.some((document) => document.id === id), false)
+  log(`delete with confirm: ok versions=${String(expectedVersions)}; read afterwards refused; list no longer shows it`)
+}
+
+async function resumeAfterRestart(id) {
+  log(`mode: resume after box restart (${BROKER ? `broker MCP at ${WEBBOXES_URL} (box ${BOX})` : `direct ${BASE}`}), document ${id}`)
+  const after = await expectOk('documents.read', { id })
+  assert.equal(after.id, id)
+  assert.equal(after.version, 2)
+  assert.equal(after.current_version, 2)
+  assert.equal(after.language, 'de')
+  assert.ok(after.title.endsWith(' (2. Fassung)'), 'the updated title survived the restart')
+  assert.equal(after.text, changedText)
+  assert.deepEqual(after.items, original.items)
+  assert.ok(after.files.every((file) => file.version === 2))
+  if (BROKER) assert.ok(after.files.every((file) => /^file:[0-9a-f-]{36}$/.test(file.ref)), 'shared files references after restart')
+  else assert.ok(after.files.every((file) => file.ref.startsWith(`document:${id}@2:`)))
+  const first = await expectOk('documents.read', { id, version: 1 })
+  assert.equal(first.version, 1)
+  assert.equal(first.current_version, 2)
+  assert.equal(first.text, original.text)
+  assert.ok(!first.title.endsWith(' (2. Fassung)'))
+  const listed = await expectOk('documents.list', { query: id })
+  assert.equal(listed.documents.find((document) => document.id === id)?.version, 2)
+  log(`after restart: read ok version=2 current=2, old version 1 still readable, list shows version 2; title "${after.title}"`)
+  await finishDeletion(id, after.title, 2)
+  console.log('LIVE CHECK RESUME PASSED: the document survived the box restart (version 2 and old version 1) and delete with confirm is done')
+}
+
+if (RESUME !== '') {
+  await resumeAfterRestart(RESUME)
+  process.exit(0)
+}
 
 try {
   log(`mode: ${BROKER ? `broker MCP at ${WEBBOXES_URL} (box ${BOX})` : `direct ${BASE}`}`)
@@ -201,25 +253,17 @@ try {
   assert.equal(listedAgain.documents.find((document) => document.id === created.id)?.version, 2)
   log(`update: ok version=2 previous_version=1 old version 1 still readable; stale update refused`)
 
-  // 5. documents.delete without confirm: refused, nothing deleted.
-  const refusal = await expectRefused('documents.delete', { id: created.id }, /needs confirmation/i)
-  assert.match(refusal, /confirm: true/)
-  const stillThere = await expectOk('documents.read', { id: created.id })
-  assert.equal(stillThere.version, 2)
-  log(`delete without confirm: refused (${refusal.replace(/\s+/g, ' ').slice(0, 140)}...); document still there`)
-
-  // 6. documents.delete with confirm: true: gone, every version with it.
-  const removed = await expectOk('documents.delete', { id: created.id, confirm: true })
-  assert.deepEqual(removed, { deleted: true, id: created.id, title: updatedTitle, versions: 2 })
-  deleted = true
-  await expectRefused('documents.read', { id: created.id }, /no document/i)
-  const afterDelete = await expectOk('documents.list', { query: stamp })
-  assert.equal(afterDelete.documents.some((document) => document.id === created.id), false)
-  log(`delete with confirm: ok versions=2; read afterwards refused; list no longer shows it`)
-
-  console.log('LIVE CHECK PASSED: create, list, read, update (new version, old kept), delete refused without confirm and done with confirm')
+  if (KEEP) {
+    keepForRestart = true
+    console.log(`LIVE CHECK KEEP: document ${created.id} left at version 2 (title "${updatedTitle}") for the restart check`)
+    console.log('LIVE CHECK PASSED through update: create, list, read, update (new version, old kept)')
+  } else {
+    await finishDeletion(created.id, updatedTitle, 2)
+    deleted = true
+    console.log('LIVE CHECK PASSED: create, list, read, update (new version, old kept), delete refused without confirm and done with confirm')
+  }
 } finally {
-  if (createdId !== '' && !deleted) {
+  if (createdId !== '' && !deleted && !keepForRestart) {
     try {
       const cleanup = await call('documents.delete', { id: createdId, confirm: true })
       if (cleanup.ok) console.log(`cleanup: deleted the test document ${createdId}`)
