@@ -5,7 +5,7 @@ kind: Blueprint
 metadata:
   id: acrylblends.documents
   name: "Documents"
-  version: 0.1.1
+  version: 0.1.2
   category: office-automation
   description: "Documents that make real files on request: turn a title and structured text into a PDF and/or Word (.docx) letter, offer, invoice draft or meeting notes, with every change kept as a new version. Other boxes, the box agent and a voice agent call its operations and get a file reference; a person lists, searches, previews, edits, downloads and deletes them in a small page that works on a phone. Czech, German and Russian letters render right in both file types; invoice drafts are always marked DRAFT and no amounts or tax are calculated."
   license: MIT
